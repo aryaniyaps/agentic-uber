@@ -1,0 +1,27 @@
+---
+description: Stack constraints for agentic-uber — Go ADK console, configurable LLM, real Uber API
+alwaysApply: true
+---
+
+# agentic-uber stack
+
+## ADK code source of truth
+
+1. `google/adk-go` examples at the pinned version in `.cursor/skills/agentic-uber/references/adk-go-ground-truth.md`
+2. https://adk.dev Go docs
+3. `.agents/skills/google-adk/reference/**/*-go.md` only
+
+**Never** paste Python or TypeScript ADK API examples into Go files.
+
+## Agent skills vs runtime
+
+- `.agents/skills/` and `.cursor/skills/` are **Cursor agent** context — not ADK `SkillToolset`.
+- Do not implement ADK filesystem skills unless the user explicitly asks.
+
+## Non-negotiables
+
+- Main UX: ADK `console` via `full.NewLauncher()` — no custom Bubble Tea TUI.
+- LLM: `LLM_PROVIDER=opencode|openai|gemini` via `internal/model.NewFromEnv` (default opencode + `deepseek-v4-pro`).
+- Uber: real Riders API; self-managed OAuth; no mock marketplace adapter.
+- Sessions: `InMemoryService` for MVP.
+- Use project skill `/agentic-uber` and `/google-adk` (with Go sidecars) when editing `cmd/`, `internal/`, or `*.go`.

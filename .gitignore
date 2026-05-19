@@ -1,0 +1,15 @@
+# Uber OAuth tokens (never commit)
+data/uber_tokens.json
+data/
+
+# Local env
+.env
+
+# Go build artifacts (when added)
+bin/
+*.exe
+*.test
+vendor/
+
+# Local Pelias docker clone/data
+.local/
