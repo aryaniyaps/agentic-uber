@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/aryaniyaps/agentic-uber/internal/auth"
@@ -319,13 +320,9 @@ func (c *playwrightMCPClient) captureArtifacts(ctx context.Context) (*auth.Brows
 
 func (c *playwrightMCPClient) discoverOptions(ctx context.Context, loginURL, pickupQuery, dropoffQuery string, session auth.BrowserSessionArtifacts) (browserRuntimeResult, error) {
 	sessionJSON, _ := json.Marshal(session)
-	loginJSON, _ := json.Marshal(loginURL)
-	pickupJSON, _ := json.Marshal(pickupQuery)
-	dropoffJSON, _ := json.Marshal(dropoffQuery)
+	productURLJSON, _ := json.Marshal(buildProductSelectionURL(pickupQuery, dropoffQuery))
 	code := fmt.Sprintf(`async (page) => {
-  const loginURL = %s;
-  const pickupQuery = %s;
-  const dropoffQuery = %s;
+  const productURL = %s;
   const state = %s || {};
   const context = page.context();
   if (Array.isArray(state.cookies) && state.cookies.length > 0) {
@@ -333,102 +330,15 @@ func (c *playwrightMCPClient) discoverOptions(ctx context.Context, loginURL, pic
     const cookies = state.cookies.filter(c => c && c.name && c.value);
     if (cookies.length) await context.addCookies(cookies);
   }
-  await page.goto(loginURL, { waitUntil: 'domcontentloaded' });
+  await page.goto(productURL, { waitUntil: 'domcontentloaded' });
   await page.evaluate((storageState) => {
     const local = storageState.local_storage || {};
     const sess = storageState.session_storage || {};
     for (const [k, v] of Object.entries(local)) localStorage.setItem(k, String(v));
     for (const [k, v] of Object.entries(sess)) sessionStorage.setItem(k, String(v));
   }, state);
-  await page.waitForTimeout(1200);
-
-  const pickupSelectors = [
-    "input[aria-label*='Pickup' i]",
-    "input[placeholder*='Pickup' i]",
-    "input[aria-label*='From' i]",
-    "input[placeholder*='From' i]",
-    "input[data-testid*='pickup' i]"
-  ];
-  const dropoffSelectors = [
-    "input[aria-label*='Drop' i]",
-    "input[placeholder*='Drop' i]",
-    "input[aria-label*='Where to' i]",
-    "input[placeholder*='Where to' i]",
-    "input[aria-label*='To' i]",
-    "input[data-testid*='dropoff' i]"
-  ];
-  const pickupButtonSelectors = [
-    "button[aria-label*='Pickup' i]",
-    "button:has-text('Pickup location')",
-    "button:has-text('Pickup')",
-    "[data-testid*='pickup' i]"
-  ];
-  const dropoffButtonSelectors = [
-    "button[aria-label*='Dropoff' i]",
-    "button[aria-label*='Where to' i]",
-    "button:has-text('Dropoff location')",
-    "button:has-text('Dropoff')",
-    "button:has-text('Where to')",
-    "[data-testid*='dropoff' i]"
-  ];
-  async function ensureInputVisible(inputSelectors, triggerSelectors) {
-    for (const sel of inputSelectors) {
-      if (await page.locator(sel).count() > 0) return true;
-    }
-    for (const triggerSel of triggerSelectors) {
-      const trigger = page.locator(triggerSel).first();
-      if (await trigger.count() === 0) continue;
-      try {
-        await trigger.click({ timeout: 1500 });
-        await page.waitForTimeout(700);
-        for (const sel of inputSelectors) {
-          if (await page.locator(sel).count() > 0) return true;
-        }
-      } catch {}
-    }
-    return false;
-  }
-  async function fillFirst(selectors, value) {
-    const token = String(value || "").split(",")[0].trim().toLowerCase();
-    const options = page.locator("[role='option']");
-    for (const sel of selectors) {
-      const loc = page.locator(sel).first();
-      if (await loc.count() === 0) continue;
-      try {
-        await loc.click({ timeout: 1500 });
-        await loc.fill(value, { timeout: 1500 });
-        await page.waitForTimeout(500);
-        const count = await options.count();
-        if (count > 0) {
-          let chosen = false;
-          const limit = Math.min(count, 10);
-          for (let i = 0; i < limit; i++) {
-            const opt = options.nth(i);
-            const txt = ((await opt.innerText().catch(() => "")) || "").toLowerCase();
-            if (token !== "" && txt.includes(token)) {
-              await opt.click({ timeout: 1500 });
-              chosen = true;
-              break;
-            }
-          }
-          if (!chosen) await options.first().click({ timeout: 1500 });
-        } else {
-          await page.keyboard.press('Enter');
-        }
-        await page.waitForTimeout(900);
-        const finalValue = ((await loc.inputValue().catch(() => "")) || "").trim().toLowerCase();
-        const ok = token === "" || finalValue.includes(token) || (await loc.isDisabled().catch(() => false));
-        return { ok, selector: sel };
-      } catch {}
-    }
-    return { ok: false, selector: "" };
-  }
-  await ensureInputVisible(pickupSelectors, pickupButtonSelectors);
-  const pickup = await fillFirst(pickupSelectors, pickupQuery);
-  await page.waitForTimeout(500);
-  await ensureInputVisible(dropoffSelectors, dropoffButtonSelectors);
-  const dropoff = await fillFirst(dropoffSelectors, dropoffQuery);
-  await page.waitForTimeout(1600);
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForTimeout(2400);
   const options = await page.evaluate(() => {
     const currencyRe = /₹\s*[\d,]+(?:\.\d+)?|Rs\.?\s*[\d,]+(?:\.\d+)?|INR\s*[\d,]+(?:\.\d+)?/i;
     const nodes = Array.from(document.querySelectorAll("li,article,button,div"));
@@ -463,13 +373,13 @@ func (c *playwrightMCPClient) discoverOptions(ctx context.Context, loginURL, pic
     }
     return out;
   });
+  const onFarePage = /\/go\/product-selection/i.test(window.location.pathname);
   return {
-    pickup_ok: pickup.ok,
-    dropoff_ok: dropoff.ok,
-    manual_message: (!pickup.ok || !dropoff.ok) ? "Could not reliably locate pickup/dropoff fields in Uber page" : "",
+    on_fare_page: onFarePage,
+    manual_message: !onFarePage ? "Did not land on Uber product-selection fare page" : "",
     options: options || []
   };
-}`, string(loginJSON), string(pickupJSON), string(dropoffJSON), string(sessionJSON))
+}`, string(productURLJSON), string(sessionJSON))
 	res, err := c.callTool(ctx, "browser_run_code_unsafe", map[string]any{"code": code})
 	if err != nil {
 		return browserRuntimeResult{}, err
@@ -477,16 +387,15 @@ func (c *playwrightMCPClient) discoverOptions(ctx context.Context, loginURL, pic
 	var payload struct {
 		Options       []browserRuntimeOption `json:"options"`
 		ManualMessage string                 `json:"manual_message"`
-		PickupOK      bool                   `json:"pickup_ok"`
-		DropoffOK     bool                   `json:"dropoff_ok"`
+		OnFarePage    bool                   `json:"on_fare_page"`
 	}
 	if err := decodeToolResultJSON(res, &payload); err != nil {
 		return browserRuntimeResult{}, err
 	}
-	if !payload.PickupOK || !payload.DropoffOK {
+	if !payload.OnFarePage {
 		msg := strings.TrimSpace(payload.ManualMessage)
 		if msg == "" {
-			msg = "Could not reliably fill pickup/dropoff fields"
+			msg = "Did not land on Uber fare page"
 		}
 		return browserRuntimeResult{}, errors.New(msg)
 	}
@@ -508,6 +417,63 @@ func (c *playwrightMCPClient) discoverOptions(ctx context.Context, loginURL, pic
 	}
 	return browserRuntimeResult{Options: payload.Options, ManualMessage: strings.TrimSpace(payload.ManualMessage)}, nil
 }
+
+type productSelectionPlace struct {
+	AddressLine1 string  `json:"addressLine1"`
+	AddressLine2 string  `json:"addressLine2"`
+	ID           string  `json:"id"`
+	Source       string  `json:"source"`
+	Latitude     float64 `json:"latitude"`
+	Longitude    float64 `json:"longitude"`
+	Provider     string  `json:"provider"`
+}
+
+func buildProductSelectionURL(pickupQuery, dropoffQuery string) string {
+	base := "https://m.uber.com/go/product-selection"
+	pick := buildProductSelectionPlace(strings.TrimSpace(pickupQuery))
+	drop := buildProductSelectionPlace(strings.TrimSpace(dropoffQuery))
+	q := url.Values{}
+	q.Set("pickup", mustJSON(pick))
+	q.Set("drop[0]", mustJSON(drop))
+	q.Set("marketing_vistor_id", uuid.NewString())
+	q.Set("uclick_id", uuid.NewString())
+	q.Set("vehicle", envOr("UBER_BROWSER_PRODUCT_VEHICLE", "20013279"))
+	return base + "?" + q.Encode()
+}
+
+func buildProductSelectionPlace(query string) productSelectionPlace {
+	line1, line2 := splitAddress(query)
+	return productSelectionPlace{
+		AddressLine1: line1,
+		AddressLine2: line2,
+		ID:           uuid.NewString(),
+		Source:       "SEARCH",
+		Latitude:     0,
+		Longitude:    0,
+		Provider:     "uber_places",
+	}
+}
+
+func splitAddress(query string) (line1, line2 string) {
+	if query == "" {
+		return "", ""
+	}
+	parts := strings.Split(query, ",")
+	line1 = strings.TrimSpace(parts[0])
+	if len(parts) > 1 {
+		line2 = strings.TrimSpace(strings.Join(parts[1:], ","))
+	}
+	if line1 == "" {
+		line1 = query
+	}
+	return line1, line2
+}
+
+func mustJSON(v any) string {
+	raw, _ := json.Marshal(v)
+	return string(raw)
+}
+
 
 func (c *playwrightMCPClient) openDelegatedBookingPage(ctx context.Context, bookingURL string, session auth.BrowserSessionArtifacts) error {
 	sessionJSON, _ := json.Marshal(session)
