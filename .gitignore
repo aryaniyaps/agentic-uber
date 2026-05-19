@@ -10,3 +10,6 @@ bin/
 *.exe
 *.test
 vendor/
+
+# Playwright MCP local artifacts
+.playwright-mcp/
