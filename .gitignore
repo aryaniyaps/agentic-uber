@@ -11,5 +11,6 @@ bin/
 *.test
 vendor/
 
-# Playwright MCP local artifacts
+# Browser automation local artifacts
 .playwright-mcp/
+.browser-use/

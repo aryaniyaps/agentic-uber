@@ -26,7 +26,7 @@ type UberBrowserAdapter struct {
 }
 
 type browserRuntimeClient interface {
-	Bootstrap(context.Context) (browserRuntimeResult, error)
+	Bootstrap(context.Context, *auth.BrowserSessionArtifacts) (browserRuntimeResult, error)
 	ListOptions(context.Context, string, string, auth.BrowserSessionArtifacts) (browserRuntimeResult, error)
 	CreateBooking(context.Context, string, auth.BrowserSessionArtifacts) (browserRuntimeResult, error)
 	GetBooking(context.Context, string, auth.BrowserSessionArtifacts) (browserRuntimeResult, error)
@@ -62,13 +62,13 @@ func NewUberBrowserAdapterFromEnv(resolver location.Resolver) (*UberBrowserAdapt
 		timeoutMS = 45000
 	}
 	runtime, err := newUberBrowserRuntime(uberBrowserRuntimeConfig{
-		Provider:   envOr("UBER_BROWSER_RUNTIME", "playwright-mcp"),
+		Provider:   envOr("UBER_BROWSER_RUNTIME", "browser-use-cloud"),
 		LoginURL:   envOr("UBER_BROWSER_LOGIN_URL", "https://m.uber.com/go/home"),
-		Headless:   envBool("UBER_BROWSER_HEADLESS", false),
 		Timeout:    time.Duration(timeoutMS) * time.Millisecond,
 		MaxRetries: envInt("UBER_BROWSER_MAX_RETRIES", 2),
-		Browser:    envOr("UBER_BROWSER_MCP_BROWSER", ""),
-		Executable: envOr("UBER_BROWSER_MCP_EXECUTABLE_PATH", ""),
+		Endpoint:   envOr("BROWSER_USE_MCP_ENDPOINT", "https://api.browser-use.com/v3/mcp"),
+		APIKey:     envOr("BROWSER_USE_API_KEY", ""),
+		Model:      envOr("BROWSER_USE_MODEL", "gpt-5.4-mini"),
 	})
 	if err != nil {
 		return nil, err
@@ -81,7 +81,11 @@ func (a *UberBrowserAdapter) PlatformID() string { return "uber-browser" }
 
 // BootstrapAuth runs initial login bootstrap and stores encrypted browser session artifacts.
 func (a *UberBrowserAdapter) BootstrapAuth(ctx context.Context) error {
-	res, err := a.runtime.Bootstrap(ctx)
+	var existing *auth.BrowserSessionArtifacts
+	if session, err := a.sessionStore.Load(); err == nil {
+		existing = &session.Artifacts
+	}
+	res, err := a.runtime.Bootstrap(ctx, existing)
 	if err != nil {
 		return err
 	}
@@ -238,7 +242,7 @@ func (a *UberBrowserAdapter) CreateBooking(ctx context.Context, opt domain.RideO
 		OptionID:    defaultIfEmpty(res.Booking.OptionID, opt.ID),
 		Currency:    defaultIfEmpty(res.Booking.Currency, opt.Currency),
 		PriceCents:  fallbackInt(res.Booking.PriceCents, opt.EstimateCents),
-		DeepLinkURL: decodePlaywrightBookingURL(res.Booking.ID),
+		DeepLinkURL: deepLinkFromBookingID(res.Booking.ID),
 		LastUpdated: time.Now().UTC(),
 	}, nil
 }
@@ -271,7 +275,7 @@ func (a *UberBrowserAdapter) GetBooking(ctx context.Context, id string) (domain.
 		OptionID:    res.Booking.OptionID,
 		Currency:    res.Booking.Currency,
 		PriceCents:  res.Booking.PriceCents,
-		DeepLinkURL: decodePlaywrightBookingURL(defaultIfEmpty(res.Booking.ID, id)),
+		DeepLinkURL: deepLinkFromBookingID(defaultIfEmpty(res.Booking.ID, id)),
 		LastUpdated: time.Now().UTC(),
 	}, nil
 }
@@ -304,10 +308,15 @@ func (a *UberBrowserAdapter) CancelBooking(ctx context.Context, id string, reaso
 		OptionID:     res.Booking.OptionID,
 		Currency:     res.Booking.Currency,
 		PriceCents:   res.Booking.PriceCents,
-		DeepLinkURL:  decodePlaywrightBookingURL(defaultIfEmpty(res.Booking.ID, id)),
+		DeepLinkURL:  deepLinkFromBookingID(defaultIfEmpty(res.Booking.ID, id)),
 		CancelReason: defaultIfEmpty(res.Booking.CancelReason, reason),
 		LastUpdated:  time.Now().UTC(),
 	}, nil
+}
+
+func deepLinkFromBookingID(bookingID string) string {
+	ref := decodeBrowserUseBookingID(bookingID)
+	return strings.TrimSpace(ref.DeepLink)
 }
 
 func (a *UberBrowserAdapter) wrapManualError(err error) error {
@@ -332,18 +341,6 @@ func fallbackInt(v, fallback int) int {
 		return v
 	}
 	return fallback
-}
-
-func envBool(key string, fallback bool) bool {
-	raw := strings.TrimSpace(strings.ToLower(os.Getenv(key)))
-	switch raw {
-	case "1", "true", "yes", "y", "on":
-		return true
-	case "0", "false", "no", "n", "off":
-		return false
-	default:
-		return fallback
-	}
 }
 
 func envOr(key, fallback string) string {

@@ -6,9 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
-	"os"
-	"os/exec"
+	"net/http"
 	"regexp"
 	"strings"
 	"sync"
@@ -53,26 +51,27 @@ type browserRuntimeResult struct {
 type uberBrowserRuntimeConfig struct {
 	Provider   string
 	LoginURL   string
-	Headless   bool
 	Timeout    time.Duration
 	MaxRetries int
-	Browser    string
-	Executable string
+	Endpoint   string
+	APIKey     string
+	Model      string
 }
 
 type uberBrowserRuntime struct {
 	loginURL   string
 	maxRetries int
-	client     *playwrightMCPClient
+	model      string
+	client     *browserUseMCPClient
 }
 
 func newUberBrowserRuntime(cfg uberBrowserRuntimeConfig) (*uberBrowserRuntime, error) {
 	provider := strings.TrimSpace(strings.ToLower(cfg.Provider))
 	if provider == "" {
-		provider = "playwright-mcp"
+		provider = "browser-use-cloud"
 	}
-	if provider != "playwright-mcp" {
-		return nil, fmt.Errorf("uber-browser: unsupported runtime %q (only playwright-mcp)", provider)
+	if provider != "browser-use-cloud" && provider != "browser-use" {
+		return nil, fmt.Errorf("uber-browser: unsupported runtime %q (only browser-use-cloud)", provider)
 	}
 	loginURL := strings.TrimSpace(cfg.LoginURL)
 	if loginURL == "" {
@@ -86,40 +85,190 @@ func newUberBrowserRuntime(cfg uberBrowserRuntimeConfig) (*uberBrowserRuntime, e
 	if maxRetries <= 0 {
 		maxRetries = 2
 	}
+	endpoint := strings.TrimSpace(cfg.Endpoint)
+	if endpoint == "" {
+		endpoint = "https://api.browser-use.com/v3/mcp"
+	}
+	apiKey := strings.TrimSpace(cfg.APIKey)
+	if apiKey == "" {
+		return nil, errors.New("uber-browser: BROWSER_USE_API_KEY is required for browser-use-cloud runtime")
+	}
+	model := strings.TrimSpace(cfg.Model)
+	if model == "" {
+		model = "gpt-5.4-mini"
+	}
+
+	client, err := newBrowserUseMCPClient(browserUseMCPConfig{
+		Endpoint: endpoint,
+		APIKey:   apiKey,
+		Timeout:  timeout,
+	})
+	if err != nil {
+		return nil, err
+	}
+
 	return &uberBrowserRuntime{
 		loginURL:   loginURL,
 		maxRetries: maxRetries,
-		client:     newPlaywrightMCPClient(timeout, cfg.Headless, cfg.Browser, cfg.Executable),
+		model:      model,
+		client:     client,
 	}, nil
 }
 
-func OpenPlaywrightMCPLogin(ctx context.Context, loginURL string, headless bool) error {
-	client := newPlaywrightMCPClient(
-		45*time.Second,
-		headless,
-		strings.TrimSpace(os.Getenv("UBER_BROWSER_MCP_BROWSER")),
-		strings.TrimSpace(os.Getenv("UBER_BROWSER_MCP_EXECUTABLE_PATH")),
-	)
-	return client.openLoginPage(ctx, loginURL)
+func OpenBrowserUseCloudLoginURL(ctx context.Context, endpoint, apiKey, loginURL string) (string, auth.BrowserSessionArtifacts, error) {
+	client, err := newBrowserUseMCPClient(browserUseMCPConfig{
+		Endpoint: endpoint,
+		APIKey:   apiKey,
+		Timeout:  45 * time.Second,
+	})
+	if err != nil {
+		return "", auth.BrowserSessionArtifacts{}, err
+	}
+	payload, err := client.callToolMap(ctx, "run_session", map[string]any{
+		"task":       fmt.Sprintf("Open %s and remain on that page for manual sign-in.", loginURL),
+		"keep_alive": true,
+	})
+	if err != nil {
+		return "", auth.BrowserSessionArtifacts{}, err
+	}
+	metadata := map[string]any{
+		"auth_stage": "pending_manual_login",
+	}
+	for _, key := range []string{"session_id", "profile_id", "live_url"} {
+		if v, ok := nestedString(payload, key); ok {
+			metadata["browser_use_"+key] = v
+		}
+	}
+	artifacts := auth.BrowserSessionArtifacts{
+		LocalStorage: map[string]string{},
+		SessionStore: map[string]string{},
+		Metadata:     metadata,
+	}
+	return stringFromMeta(metadata, "browser_use_live_url"), artifacts, nil
 }
 
-func (r *uberBrowserRuntime) Bootstrap(ctx context.Context) (browserRuntimeResult, error) {
-	if err := r.client.openLoginPage(ctx, r.loginURL); err != nil {
-		return browserRuntimeResult{}, err
+func (r *uberBrowserRuntime) Bootstrap(ctx context.Context, existing *auth.BrowserSessionArtifacts) (browserRuntimeResult, error) {
+	metadata := metadataFromArtifacts(existing)
+	stage := stringFromMeta(metadata, "auth_stage")
+
+	if stage != "pending_manual_login" {
+		bootstrap, err := r.client.callToolMap(ctx, "run_session", map[string]any{
+			"task": fmt.Sprintf(
+				"Open %s. Keep the browser alive for user sign-in. Do not submit any bookings.",
+				r.loginURL,
+			),
+			"keep_alive": true,
+			"model":      r.model,
+		})
+		if err != nil {
+			return browserRuntimeResult{}, err
+		}
+		mergeRuntimeMetadata(metadata, bootstrap)
+		metadata["auth_stage"] = "pending_manual_login"
+		return browserRuntimeResult{
+			Artifacts: &auth.BrowserSessionArtifacts{
+				LocalStorage: map[string]string{},
+				SessionStore: map[string]string{},
+				Metadata:     metadata,
+			},
+			ExpiresAt: time.Now().UTC().Add(24 * time.Hour),
+		}, nil
 	}
-	artifacts, err := r.client.captureArtifacts(ctx)
+
+	sessionID := stringFromMeta(metadata, "browser_use_session_id")
+	if strings.TrimSpace(sessionID) == "" {
+		return browserRuntimeResult{}, fmt.Errorf("%w: missing browser_use_session_id; rerun browser-auth", ErrManualTakeoverRequired)
+	}
+
+	verifySchema := map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"authenticated": map[string]any{"type": "boolean"},
+			"note":          map[string]any{"type": "string"},
+		},
+		"required": []string{"authenticated"},
+	}
+	taskPrompt := "Verify whether Uber is signed in for booking use. Return authenticated=true only when the account session is usable."
+	if _, err := r.client.callToolMap(ctx, "send_task", map[string]any{
+		"session_id":    sessionID,
+		"task":          taskPrompt,
+		"output_schema": verifySchema,
+	}); err != nil {
+		return browserRuntimeResult{}, fmt.Errorf("%w: session unavailable; rerun browser-auth", ErrManualTakeoverRequired)
+	}
+	final, err := r.client.awaitTaskCompletion(ctx, sessionID)
 	if err != nil {
 		return browserRuntimeResult{}, err
 	}
-	return browserRuntimeResult{Artifacts: artifacts}, nil
+	mergeRuntimeMetadata(metadata, final)
+	out := extractOutputMap(final)
+	if ok, _ := extractBool(out, "authenticated"); !ok {
+		return browserRuntimeResult{}, fmt.Errorf("%w: complete sign-in via browser-auth live URL and retry", ErrManualTakeoverRequired)
+	}
+	metadata["auth_stage"] = "ready"
+	return browserRuntimeResult{
+		Artifacts: &auth.BrowserSessionArtifacts{
+			LocalStorage: map[string]string{},
+			SessionStore: map[string]string{},
+			Metadata:     metadata,
+		},
+		ExpiresAt: time.Now().UTC().Add(24 * time.Hour),
+	}, nil
 }
 
 func (r *uberBrowserRuntime) ListOptions(ctx context.Context, pickupQuery, dropoffQuery string, session auth.BrowserSessionArtifacts) (browserRuntimeResult, error) {
+	metadata := metadataFromArtifacts(&session)
+	if stringFromMeta(metadata, "auth_stage") != "ready" {
+		return browserRuntimeResult{}, fmt.Errorf("%w: run browser-auth and finish sign-in first", ErrManualTakeoverRequired)
+	}
+	outputSchema := map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"options": map[string]any{
+				"type": "array",
+				"items": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"option_id":        map[string]any{"type": "string"},
+						"product_name":     map[string]any{"type": "string"},
+						"currency":         map[string]any{"type": "string"},
+						"estimate_cents":   map[string]any{"type": "integer"},
+						"fare_text":        map[string]any{"type": "string"},
+						"eta_seconds":      map[string]any{"type": "integer"},
+						"surge_multiplier": map[string]any{"type": "number"},
+					},
+					"required": []string{"product_name"},
+				},
+			},
+		},
+		"required": []string{"options"},
+	}
+	prompt := fmt.Sprintf(
+		"Use authenticated Uber web flow to fetch ride options from pickup %q to dropoff %q. Return only JSON matching schema.",
+		pickupQuery,
+		dropoffQuery,
+	)
+
 	var lastErr error
 	for attempt := 0; attempt <= r.maxRetries; attempt++ {
-		res, err := r.client.discoverOptions(ctx, r.loginURL, pickupQuery, dropoffQuery, session)
+		sessionPayload, err := r.client.executeTask(ctx, metadata, prompt, outputSchema, r.model, true)
 		if err == nil {
-			return res, nil
+			mergeRuntimeMetadata(metadata, sessionPayload)
+			out := extractOutputMap(sessionPayload)
+			runtimeOptions, err := normalizeRuntimeOptions(out)
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			return browserRuntimeResult{
+				Options: runtimeOptions,
+				Artifacts: &auth.BrowserSessionArtifacts{
+					LocalStorage: map[string]string{},
+					SessionStore: map[string]string{},
+					Metadata:     metadata,
+				},
+				ExpiresAt: time.Now().UTC().Add(24 * time.Hour),
+			}, nil
 		}
 		lastErr = err
 	}
@@ -130,123 +279,201 @@ func (r *uberBrowserRuntime) ListOptions(ctx context.Context, pickupQuery, dropo
 }
 
 func (r *uberBrowserRuntime) CreateBooking(ctx context.Context, optionID string, session auth.BrowserSessionArtifacts) (browserRuntimeResult, error) {
-	pickupQuery, dropoffQuery := decodePlaywrightOption(optionID)
-	link := "https://m.uber.com/ul/?action=setPickup&pickup=my_location"
-	if strings.TrimSpace(dropoffQuery) != "" {
-		link += "&dropoff[formatted_address]=" + url.QueryEscape(dropoffQuery)
+	metadata := metadataFromArtifacts(&session)
+	if stringFromMeta(metadata, "auth_stage") != "ready" {
+		return browserRuntimeResult{}, fmt.Errorf("%w: run browser-auth and finish sign-in first", ErrManualTakeoverRequired)
 	}
-	if strings.TrimSpace(pickupQuery) != "" {
-		link += "&pickup[formatted_address]=" + url.QueryEscape(pickupQuery)
+	prompt := fmt.Sprintf(
+		"Book the Uber ride option with option_id %q. Return JSON with booking_id, status, option_id, currency, price_cents, deeplink_url.",
+		optionID,
+	)
+	outputSchema := map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"booking_id":   map[string]any{"type": "string"},
+			"status":       map[string]any{"type": "string"},
+			"option_id":    map[string]any{"type": "string"},
+			"currency":     map[string]any{"type": "string"},
+			"price_cents":  map[string]any{"type": "integer"},
+			"deeplink_url": map[string]any{"type": "string"},
+		},
 	}
-	if err := r.client.openDelegatedBookingPage(ctx, link, session); err != nil {
+	resultPayload, err := r.client.executeTask(ctx, metadata, prompt, outputSchema, r.model, true)
+	if err != nil {
 		return browserRuntimeResult{}, err
 	}
-	bookingID := buildPlaywrightBookingID(optionID, link)
+	mergeRuntimeMetadata(metadata, resultPayload)
+	out := extractOutputMap(resultPayload)
+	providerBookingID := stringCoalesce(
+		stringFromAny(out["booking_id"]),
+		stringFromAny(out["request_id"]),
+		stringFromAny(out["trip_id"]),
+		uuid.NewString(),
+	)
+	bookingID := buildBrowserUseBookingID(browserUseBookingRef{
+		ProviderBookingID: providerBookingID,
+		SessionID:         stringFromMeta(metadata, "browser_use_session_id"),
+		OptionID:          optionID,
+		DeepLink:          stringCoalesce(stringFromAny(out["deeplink_url"]), stringFromMeta(metadata, "browser_use_live_url")),
+	})
 	return browserRuntimeResult{
 		Booking: &browserRuntimeBooking{
 			ID:         bookingID,
-			Status:     "delegated",
-			OptionID:   optionID,
-			Currency:   "INR",
-			PriceCents: 0,
+			Status:     defaultIfEmpty(stringFromAny(out["status"]), "booked"),
+			OptionID:   defaultIfEmpty(stringFromAny(out["option_id"]), optionID),
+			Currency:   defaultIfEmpty(stringFromAny(out["currency"]), "INR"),
+			PriceCents: intFromAny(out["price_cents"]),
 		},
-		ManualMessage: fmt.Sprintf("Booking delegated to Uber web tab for dropoff %q", dropoffQuery),
+		Artifacts: &auth.BrowserSessionArtifacts{
+			LocalStorage: map[string]string{},
+			SessionStore: map[string]string{},
+			Metadata:     metadata,
+		},
+		ExpiresAt: time.Now().UTC().Add(24 * time.Hour),
 	}, nil
 }
 
 func (r *uberBrowserRuntime) GetBooking(ctx context.Context, bookingID string, session auth.BrowserSessionArtifacts) (browserRuntimeResult, error) {
-	bookingURL := decodePlaywrightBookingURL(bookingID)
-	if strings.TrimSpace(bookingURL) != "" {
-		_ = r.client.openDelegatedBookingPage(ctx, bookingURL, session)
+	metadata := metadataFromArtifacts(&session)
+	ref := decodeBrowserUseBookingID(bookingID)
+	prompt := fmt.Sprintf(
+		"Get ride status for booking_id %q. Return JSON with status, currency, price_cents.",
+		ref.ProviderBookingID,
+	)
+	outputSchema := map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"status":      map[string]any{"type": "string"},
+			"currency":    map[string]any{"type": "string"},
+			"price_cents": map[string]any{"type": "integer"},
+			"option_id":   map[string]any{"type": "string"},
+		},
 	}
-	scraped, err := r.client.readBookingStatus(ctx, bookingID, session)
-	if err == nil && scraped.Booking != nil {
-		return scraped, nil
+	resultPayload, err := r.client.executeTask(ctx, metadata, prompt, outputSchema, r.model, true)
+	if err != nil {
+		return browserRuntimeResult{}, err
 	}
+	mergeRuntimeMetadata(metadata, resultPayload)
+	out := extractOutputMap(resultPayload)
 	return browserRuntimeResult{
 		Booking: &browserRuntimeBooking{
-			ID:       strings.TrimSpace(bookingID),
-			Status:   "delegated",
-			OptionID: "",
+			ID:         strings.TrimSpace(bookingID),
+			Status:     defaultIfEmpty(stringFromAny(out["status"]), "unknown"),
+			OptionID:   defaultIfEmpty(stringFromAny(out["option_id"]), ref.OptionID),
+			Currency:   defaultIfEmpty(stringFromAny(out["currency"]), "INR"),
+			PriceCents: intFromAny(out["price_cents"]),
 		},
+		Artifacts: &auth.BrowserSessionArtifacts{
+			LocalStorage: map[string]string{},
+			SessionStore: map[string]string{},
+			Metadata:     metadata,
+		},
+		ExpiresAt: time.Now().UTC().Add(24 * time.Hour),
 	}, nil
 }
 
 func (r *uberBrowserRuntime) CancelBooking(ctx context.Context, bookingID, reason string, session auth.BrowserSessionArtifacts) (browserRuntimeResult, error) {
-	bookingURL := decodePlaywrightBookingURL(bookingID)
-	if strings.TrimSpace(bookingURL) != "" {
-		_ = r.client.openDelegatedBookingPage(ctx, bookingURL, session)
+	metadata := metadataFromArtifacts(&session)
+	ref := decodeBrowserUseBookingID(bookingID)
+	prompt := fmt.Sprintf(
+		"Cancel booking_id %q in Uber with reason %q. Return JSON with status and cancel_reason.",
+		ref.ProviderBookingID,
+		reason,
+	)
+	outputSchema := map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"status":        map[string]any{"type": "string"},
+			"cancel_reason": map[string]any{"type": "string"},
+		},
 	}
-	cancelRes, err := r.client.cancelBooking(ctx, bookingID, reason, session)
-	if err == nil && cancelRes.Booking != nil {
-		return cancelRes, nil
+	resultPayload, err := r.client.executeTask(ctx, metadata, prompt, outputSchema, r.model, true)
+	if err != nil {
+		return browserRuntimeResult{}, err
 	}
+	mergeRuntimeMetadata(metadata, resultPayload)
+	out := extractOutputMap(resultPayload)
 	return browserRuntimeResult{
 		Booking: &browserRuntimeBooking{
 			ID:           strings.TrimSpace(bookingID),
-			Status:       "delegated",
-			CancelReason: reason,
+			Status:       defaultIfEmpty(stringFromAny(out["status"]), "cancel_requested"),
+			OptionID:     ref.OptionID,
+			CancelReason: defaultIfEmpty(stringFromAny(out["cancel_reason"]), reason),
 		},
-		ManualMessage: "Cancel delegated: manually cancel in Uber web if needed",
+		Artifacts: &auth.BrowserSessionArtifacts{
+			LocalStorage: map[string]string{},
+			SessionStore: map[string]string{},
+			Metadata:     metadata,
+		},
+		ExpiresAt: time.Now().UTC().Add(24 * time.Hour),
 	}, nil
 }
 
-type playwrightMCPClient struct {
+type browserUseMCPConfig struct {
+	Endpoint string
+	APIKey   string
+	Timeout  time.Duration
+}
+
+type browserUseMCPClient struct {
 	timeout  time.Duration
-	headless bool
-	browser  string
-	binary   string
+	endpoint string
+	apiKey   string
 
 	mu      sync.Mutex
 	client  *mcp.Client
 	session *mcp.ClientSession
 }
 
-func newPlaywrightMCPClient(timeout time.Duration, headless bool, browser, binary string) *playwrightMCPClient {
-	return &playwrightMCPClient{
+func newBrowserUseMCPClient(cfg browserUseMCPConfig) (*browserUseMCPClient, error) {
+	endpoint := strings.TrimSpace(cfg.Endpoint)
+	if endpoint == "" {
+		endpoint = "https://api.browser-use.com/v3/mcp"
+	}
+	apiKey := strings.TrimSpace(cfg.APIKey)
+	if apiKey == "" {
+		return nil, errors.New("uber-browser: BROWSER_USE_API_KEY is required")
+	}
+	timeout := cfg.Timeout
+	if timeout <= 0 {
+		timeout = 45 * time.Second
+	}
+	return &browserUseMCPClient{
 		timeout:  timeout,
-		headless: headless,
-		browser:  strings.TrimSpace(browser),
-		binary:   strings.TrimSpace(binary),
+		endpoint: endpoint,
+		apiKey:   apiKey,
 		client: mcp.NewClient(
-			&mcp.Implementation{Name: "agentic-uber-playwright-client", Version: "1.0.0"},
+			&mcp.Implementation{Name: "agentic-uber-browser-use-client", Version: "1.0.0"},
 			nil,
 		),
-	}
+	}, nil
 }
 
-func (c *playwrightMCPClient) ensureSession(ctx context.Context) (*mcp.ClientSession, error) {
+func (c *browserUseMCPClient) ensureSession(ctx context.Context) (*mcp.ClientSession, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.session != nil {
 		return c.session, nil
 	}
-	args := []string{"@playwright/mcp@latest", "--isolated"}
-	if c.headless {
-		args = append(args, "--headless")
+
+	httpClient := &http.Client{
+		Transport: &browserUseAPIKeyRoundTripper{
+			apiKey: c.apiKey,
+			base:   http.DefaultTransport,
+		},
 	}
-	if c.browser != "" {
-		args = append(args, "--browser", c.browser)
-	}
-	if c.binary != "" {
-		args = append(args, "--executable-path", c.binary)
-	}
-	if c.binary == "" && c.browser == "" {
-		if fallback, err := exec.LookPath("chromium"); err == nil {
-			args = append(args, "--executable-path", fallback)
-		}
-	}
-	session, err := c.client.Connect(ctx, &mcp.CommandTransport{
-		Command: exec.Command("npx", args...),
+	session, err := c.client.Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint:   c.endpoint,
+		HTTPClient: httpClient,
 	}, nil)
 	if err != nil {
-		return nil, fmt.Errorf("uber-browser: connect playwright mcp: %w", err)
+		return nil, fmt.Errorf("uber-browser: connect browser-use mcp: %w", err)
 	}
 	c.session = session
 	return c.session, nil
 }
 
-func (c *playwrightMCPClient) callTool(ctx context.Context, name string, args map[string]any) (*mcp.CallToolResult, error) {
+func (c *browserUseMCPClient) callTool(ctx context.Context, name string, args map[string]any) (*mcp.CallToolResult, error) {
 	session, err := c.ensureSession(ctx)
 	if err != nil {
 		return nil, err
@@ -255,7 +482,7 @@ func (c *playwrightMCPClient) callTool(ctx context.Context, name string, args ma
 	defer cancel()
 	res, err := session.CallTool(callCtx, &mcp.CallToolParams{Name: name, Arguments: args})
 	if err != nil {
-		return nil, fmt.Errorf("uber-browser: playwright mcp tool %q failed: %w", name, err)
+		return nil, fmt.Errorf("uber-browser: browser-use mcp tool %q failed: %w", name, err)
 	}
 	if res.IsError {
 		msg := strings.TrimSpace(mcpTextContent(res))
@@ -267,309 +494,85 @@ func (c *playwrightMCPClient) callTool(ctx context.Context, name string, args ma
 	return res, nil
 }
 
-func (c *playwrightMCPClient) openLoginPage(ctx context.Context, loginURL string) error {
-	if strings.TrimSpace(loginURL) == "" {
-		loginURL = "https://m.uber.com/go/home"
-	}
-	if _, err := c.callTool(ctx, "browser_tabs", map[string]any{"action": "new", "url": loginURL}); err == nil {
-		return nil
-	}
-	_, err := c.callTool(ctx, "browser_navigate", map[string]any{"url": loginURL})
-	return err
-}
-
-func (c *playwrightMCPClient) captureArtifacts(ctx context.Context) (*auth.BrowserSessionArtifacts, error) {
-	code := `async (page) => {
-  const cookies = await page.context().cookies();
-  const local = await page.evaluate(() => {
-    const out = {};
-    for (let i = 0; i < localStorage.length; i++) {
-      const k = localStorage.key(i);
-      out[k] = localStorage.getItem(k);
-    }
-    return out;
-  });
-  const session = await page.evaluate(() => {
-    const out = {};
-    for (let i = 0; i < sessionStorage.length; i++) {
-      const k = sessionStorage.key(i);
-      out[k] = sessionStorage.getItem(k);
-    }
-    return out;
-  });
-  return { artifacts: { cookies, local_storage: local || {}, session_storage: session || {} } };
-}`
-	res, err := c.callTool(ctx, "browser_run_code_unsafe", map[string]any{"code": code})
+func (c *browserUseMCPClient) callToolMap(ctx context.Context, name string, args map[string]any) (map[string]any, error) {
+	res, err := c.callTool(ctx, name, args)
 	if err != nil {
 		return nil, err
 	}
-	var payload struct {
-		Artifacts auth.BrowserSessionArtifacts `json:"artifacts"`
-	}
-	if err := decodeToolResultJSON(res, &payload); err != nil {
-		// Some Playwright MCP builds may emit non-JSON prose while still executing the code.
-		// Fall back to an empty artifact set so browser-auth can still proceed.
-		return &auth.BrowserSessionArtifacts{
-			Cookies:      []map[string]any{},
-			LocalStorage: map[string]string{},
-			SessionStore: map[string]string{},
-		}, nil
-	}
-	return &payload.Artifacts, nil
-}
-
-func (c *playwrightMCPClient) discoverOptions(ctx context.Context, loginURL, pickupQuery, dropoffQuery string, session auth.BrowserSessionArtifacts) (browserRuntimeResult, error) {
-	sessionJSON, _ := json.Marshal(session)
-	productURLJSON, _ := json.Marshal(buildProductSelectionURL(pickupQuery, dropoffQuery))
-	code := fmt.Sprintf(`async (page) => {
-  const productURL = %s;
-  const state = %s || {};
-  const context = page.context();
-  if (Array.isArray(state.cookies) && state.cookies.length > 0) {
-    await context.clearCookies();
-    const cookies = state.cookies.filter(c => c && c.name && c.value);
-    if (cookies.length) await context.addCookies(cookies);
-  }
-  await page.goto(productURL, { waitUntil: 'domcontentloaded' });
-  await page.evaluate((storageState) => {
-    const local = storageState.local_storage || {};
-    const sess = storageState.session_storage || {};
-    for (const [k, v] of Object.entries(local)) localStorage.setItem(k, String(v));
-    for (const [k, v] of Object.entries(sess)) sessionStorage.setItem(k, String(v));
-  }, state);
-  await page.reload({ waitUntil: 'domcontentloaded' });
-  await page.waitForTimeout(2400);
-  const options = await page.evaluate(() => {
-    const currencyRe = /₹\s*[\d,]+(?:\.\d+)?|Rs\.?\s*[\d,]+(?:\.\d+)?|INR\s*[\d,]+(?:\.\d+)?/i;
-    const nodes = Array.from(document.querySelectorAll("li,article,button,div"));
-    const out = [];
-    const seen = new Set();
-    for (const node of nodes) {
-      const text = (node.innerText || "").trim();
-      if (!text || text.length < 3 || text.length > 240) continue;
-      const m = text.match(currencyRe);
-      if (!m) continue;
-      const fareText = m[0];
-      const num = fareText.replace(/,/g, "").match(/(\d+(?:\.\d+)?)/);
-      if (!num) continue;
-      const cents = Math.round(parseFloat(num[1]) * 100);
-      if (!Number.isFinite(cents) || cents <= 0) continue;
-      const lines = text.split("\n").map(s => s.trim()).filter(Boolean);
-      let product = "";
-      for (const line of lines) {
-        if (!currencyRe.test(line) && /[A-Za-z]/.test(line) && line.length <= 40) {
-          product = line;
-          break;
-        }
-      }
-      if (!product) product = "Uber Option";
-      const key = product + "|" + cents;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      const etaMatch = text.match(/(\d+)\s*(?:min|mins|minutes)\b/i);
-      const etaSeconds = etaMatch ? parseInt(etaMatch[1], 10) * 60 : 0;
-      out.push({ id: "", product_name: product, currency: "INR", estimate_cents: cents, fare_text: fareText, eta_seconds: etaSeconds, surge_multiplier: 0 });
-      if (out.length >= 8) break;
-    }
-    return out;
-  });
-  const onFarePage = /\/go\/product-selection/i.test(window.location.pathname);
-  return {
-    on_fare_page: onFarePage,
-    manual_message: !onFarePage ? "Did not land on Uber product-selection fare page" : "",
-    options: options || []
-  };
-}`, string(productURLJSON), string(sessionJSON))
-	res, err := c.callTool(ctx, "browser_run_code_unsafe", map[string]any{"code": code})
+	decoded, err := decodeToolResultMap(res)
 	if err != nil {
-		return browserRuntimeResult{}, err
+		return nil, err
 	}
-	var payload struct {
-		Options       []browserRuntimeOption `json:"options"`
-		ManualMessage string                 `json:"manual_message"`
-		OnFarePage    bool                   `json:"on_fare_page"`
-	}
-	if err := decodeToolResultJSON(res, &payload); err != nil {
-		return browserRuntimeResult{}, err
-	}
-	if !payload.OnFarePage {
-		msg := strings.TrimSpace(payload.ManualMessage)
-		if msg == "" {
-			msg = "Did not land on Uber fare page"
+	return decoded, nil
+}
+
+func (c *browserUseMCPClient) executeTask(ctx context.Context, metadata map[string]any, prompt string, outputSchema map[string]any, model string, keepAlive bool) (map[string]any, error) {
+	sessionID := stringFromMeta(metadata, "browser_use_session_id")
+	profileID := stringFromMeta(metadata, "browser_use_profile_id")
+	if strings.TrimSpace(sessionID) != "" {
+		if _, err := c.callToolMap(ctx, "send_task", map[string]any{
+			"session_id":    sessionID,
+			"task":          prompt,
+			"output_schema": outputSchema,
+		}); err == nil {
+			return c.awaitTaskCompletion(ctx, sessionID)
 		}
-		return browserRuntimeResult{}, errors.New(msg)
 	}
-	if len(payload.Options) == 0 {
-		return browserRuntimeResult{}, errors.New("uber-browser: no fare options found after filling pickup/dropoff")
+
+	runArgs := map[string]any{
+		"task":          prompt,
+		"keep_alive":    keepAlive,
+		"output_schema": outputSchema,
 	}
-	meta := map[string]string{"pickup_query": strings.TrimSpace(pickupQuery), "dropoff_query": strings.TrimSpace(dropoffQuery)}
-	usedIDs := make(map[string]struct{}, len(payload.Options))
-	for i := range payload.Options {
-		candidate := strings.TrimSpace(payload.Options[i].ID)
-		if candidate == "" {
-			candidate = buildPlaywrightOptionID(meta, payload.Options[i], i)
-		}
-		if _, exists := usedIDs[candidate]; exists {
-			candidate = buildPlaywrightOptionID(meta, payload.Options[i], i+100)
-		}
-		payload.Options[i].ID = candidate
-		usedIDs[candidate] = struct{}{}
+	if strings.TrimSpace(profileID) != "" {
+		runArgs["profile_id"] = profileID
 	}
-	return browserRuntimeResult{Options: payload.Options, ManualMessage: strings.TrimSpace(payload.ManualMessage)}, nil
-}
-
-type productSelectionPlace struct {
-	AddressLine1 string  `json:"addressLine1"`
-	AddressLine2 string  `json:"addressLine2"`
-	ID           string  `json:"id"`
-	Source       string  `json:"source"`
-	Latitude     float64 `json:"latitude"`
-	Longitude    float64 `json:"longitude"`
-	Provider     string  `json:"provider"`
-}
-
-func buildProductSelectionURL(pickupQuery, dropoffQuery string) string {
-	base := "https://m.uber.com/go/product-selection"
-	pick := buildProductSelectionPlace(strings.TrimSpace(pickupQuery))
-	drop := buildProductSelectionPlace(strings.TrimSpace(dropoffQuery))
-	q := url.Values{}
-	q.Set("pickup", mustJSON(pick))
-	q.Set("drop[0]", mustJSON(drop))
-	q.Set("marketing_vistor_id", uuid.NewString())
-	q.Set("uclick_id", uuid.NewString())
-	q.Set("vehicle", envOr("UBER_BROWSER_PRODUCT_VEHICLE", "20013279"))
-	return base + "?" + q.Encode()
-}
-
-func buildProductSelectionPlace(query string) productSelectionPlace {
-	line1, line2 := splitAddress(query)
-	return productSelectionPlace{
-		AddressLine1: line1,
-		AddressLine2: line2,
-		ID:           uuid.NewString(),
-		Source:       "SEARCH",
-		Latitude:     0,
-		Longitude:    0,
-		Provider:     "uber_places",
+	if strings.TrimSpace(model) != "" {
+		runArgs["model"] = model
 	}
-}
-
-func splitAddress(query string) (line1, line2 string) {
-	if query == "" {
-		return "", ""
-	}
-	parts := strings.Split(query, ",")
-	line1 = strings.TrimSpace(parts[0])
-	if len(parts) > 1 {
-		line2 = strings.TrimSpace(strings.Join(parts[1:], ","))
-	}
-	if line1 == "" {
-		line1 = query
-	}
-	return line1, line2
-}
-
-func mustJSON(v any) string {
-	raw, _ := json.Marshal(v)
-	return string(raw)
-}
-
-
-func (c *playwrightMCPClient) openDelegatedBookingPage(ctx context.Context, bookingURL string, session auth.BrowserSessionArtifacts) error {
-	sessionJSON, _ := json.Marshal(session)
-	bookingJSON, _ := json.Marshal(bookingURL)
-	code := fmt.Sprintf(`async (page) => {
-  const state = %s || {};
-  const bookingURL = %s;
-  const context = page.context();
-  if (Array.isArray(state.cookies) && state.cookies.length > 0) {
-    await context.clearCookies();
-    const cookies = state.cookies.filter(c => c && c.name && c.value);
-    if (cookies.length) await context.addCookies(cookies);
-  }
-  await page.goto(bookingURL, { waitUntil: 'domcontentloaded' });
-  return { ok: true };
-}`, string(sessionJSON), string(bookingJSON))
-	_, err := c.callTool(ctx, "browser_run_code_unsafe", map[string]any{"code": code})
-	return err
-}
-
-func (c *playwrightMCPClient) readBookingStatus(ctx context.Context, bookingID string, session auth.BrowserSessionArtifacts) (browserRuntimeResult, error) {
-	code := fmt.Sprintf(`async (page) => {
-  const body = ((document.body && document.body.innerText) || "").toLowerCase();
-  let status = "delegated";
-  if (/driver\\s+arriving|arriving\\s+in/.test(body)) status = "driver_arriving";
-  else if (/trip\\s+in\\s+progress|on\\s+trip/.test(body)) status = "in_progress";
-  else if (/completed|you\\s+arrived|trip\\s+complete/.test(body)) status = "completed";
-  else if (/cancelled|canceled/.test(body)) status = "cancelled";
-  const fareMatch = body.match(/(?:₹|rs\\.?|inr)\\s*([\\d,]+(?:\\.\\d+)?)/i);
-  const cents = fareMatch ? Math.round(parseFloat(String(fareMatch[1]).replace(/,/g, "")) * 100) : 0;
-  return { booking: { id: %q, status, option_id: "", currency: "INR", price_cents: Number.isFinite(cents) ? cents : 0 } };
-}`, strings.TrimSpace(bookingID))
-	res, err := c.callTool(ctx, "browser_run_code_unsafe", map[string]any{"code": code})
+	runRes, err := c.callToolMap(ctx, "run_session", runArgs)
 	if err != nil {
-		return browserRuntimeResult{}, err
+		return nil, err
 	}
-	var payload struct {
-		Booking *browserRuntimeBooking `json:"booking"`
+	mergeRuntimeMetadata(metadata, runRes)
+	newSessionID := stringFromMeta(metadata, "browser_use_session_id")
+	if strings.TrimSpace(newSessionID) == "" {
+		return runRes, nil
 	}
-	if err := decodeToolResultJSON(res, &payload); err != nil {
-		return browserRuntimeResult{}, err
-	}
-	if payload.Booking == nil {
-		return browserRuntimeResult{}, errors.New("uber-browser: empty booking payload from status scrape")
-	}
-	return browserRuntimeResult{Booking: payload.Booking}, nil
+	return c.awaitTaskCompletion(ctx, newSessionID)
 }
 
-func (c *playwrightMCPClient) cancelBooking(ctx context.Context, bookingID, reason string, session auth.BrowserSessionArtifacts) (browserRuntimeResult, error) {
-	code := fmt.Sprintf(`async (page) => {
-  const cancelRe = /cancel\\s*(trip|ride|request)?/i;
-  let clicked = false;
-  const selectors = ["button", "[role='button']", "a"];
-  for (const sel of selectors) {
-    const nodes = Array.from(document.querySelectorAll(sel));
-    for (const node of nodes) {
-      const text = (node.innerText || node.textContent || "").trim();
-      if (!text || !cancelRe.test(text)) continue;
-      node.click();
-      clicked = true;
-      break;
-    }
-    if (clicked) break;
-  }
-  await page.waitForTimeout(800);
-  const confirmRe = /(confirm|yes|cancel\\s*trip|cancel\\s*ride)/i;
-  const confirmNodes = Array.from(document.querySelectorAll("button,[role='button']"));
-  for (const node of confirmNodes) {
-    const text = (node.innerText || node.textContent || "").trim();
-    if (!text || !confirmRe.test(text)) continue;
-    node.click();
-    break;
-  }
-  return {
-    booking: {
-      id: %q,
-      status: clicked ? "cancel_requested" : "delegated",
-      option_id: "",
-      cancel_reason: %q
-    }
-  };
-}`, strings.TrimSpace(bookingID), strings.TrimSpace(reason))
-	res, err := c.callTool(ctx, "browser_run_code_unsafe", map[string]any{"code": code})
-	if err != nil {
-		return browserRuntimeResult{}, err
+func (c *browserUseMCPClient) awaitTaskCompletion(ctx context.Context, sessionID string) (map[string]any, error) {
+	if strings.TrimSpace(sessionID) == "" {
+		return nil, errors.New("uber-browser: browser-use session id is missing")
 	}
-	var payload struct {
-		Booking *browserRuntimeBooking `json:"booking"`
+	deadline := time.Now().Add(c.timeout)
+	var last map[string]any
+	for {
+		if time.Now().After(deadline) {
+			if last != nil {
+				return last, fmt.Errorf("uber-browser: browser-use session %s did not complete before timeout", sessionID)
+			}
+			return nil, fmt.Errorf("uber-browser: browser-use session %s did not complete before timeout", sessionID)
+		}
+		payload, err := c.callToolMap(ctx, "get_session", map[string]any{"session_id": sessionID})
+		if err != nil {
+			return nil, err
+		}
+		last = payload
+		status := strings.ToLower(strings.TrimSpace(stringCoalesce(
+			stringFromAny(payload["status"]),
+			stringFromAny(extractOutputMap(payload)["status"]),
+		)))
+		if status == "" || status == "running" || status == "processing" || status == "in_progress" {
+			time.Sleep(1200 * time.Millisecond)
+			continue
+		}
+		if status == "failed" || status == "error" || status == "cancelled" {
+			return payload, fmt.Errorf("uber-browser: browser-use session %s finished with status %s", sessionID, status)
+		}
+		return payload, nil
 	}
-	if err := decodeToolResultJSON(res, &payload); err != nil {
-		return browserRuntimeResult{}, err
-	}
-	if payload.Booking == nil {
-		return browserRuntimeResult{}, errors.New("uber-browser: empty booking payload from cancel action")
-	}
-	return browserRuntimeResult{Booking: payload.Booking}, nil
 }
 
 func decodeToolResultJSON(res *mcp.CallToolResult, out any) error {
@@ -593,6 +596,37 @@ func decodeToolResultJSON(res *mcp.CallToolResult, out any) error {
 		return fmt.Errorf("uber-browser: decode tool response json: %w", err)
 	}
 	return nil
+}
+
+func decodeToolResultMap(res *mcp.CallToolResult) (map[string]any, error) {
+	if res.StructuredContent != nil {
+		switch typed := res.StructuredContent.(type) {
+		case map[string]any:
+			return typed, nil
+		default:
+			raw, err := json.Marshal(typed)
+			if err == nil {
+				var out map[string]any
+				if err := json.Unmarshal(raw, &out); err == nil {
+					return out, nil
+				}
+			}
+		}
+	}
+	text := strings.TrimSpace(mcpTextContent(res))
+	if text == "" {
+		return map[string]any{}, nil
+	}
+	var out map[string]any
+	if err := json.Unmarshal([]byte(text), &out); err == nil {
+		return out, nil
+	}
+	for _, candidate := range extractJSONCandidates(text) {
+		if err := json.Unmarshal([]byte(candidate), &out); err == nil {
+			return out, nil
+		}
+	}
+	return nil, errors.New("uber-browser: unable to decode browser-use response payload")
 }
 
 func mcpTextContent(res *mcp.CallToolResult) string {
@@ -675,56 +709,274 @@ func dedupeStrings(in []string) []string {
 	return out
 }
 
-func decodePlaywrightOption(optionID string) (pickupQuery, dropoffQuery string) {
-	const prefix = "pw_manual:"
-	if !strings.HasPrefix(optionID, prefix) {
-		return "", ""
+func metadataFromArtifacts(artifacts *auth.BrowserSessionArtifacts) map[string]any {
+	if artifacts == nil || artifacts.Metadata == nil {
+		return map[string]any{}
 	}
-	decoded, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(optionID, prefix))
-	if err != nil {
-		return "", ""
+	out := make(map[string]any, len(artifacts.Metadata))
+	for k, v := range artifacts.Metadata {
+		out[k] = v
 	}
-	var payload map[string]string
-	if err := json.Unmarshal(decoded, &payload); err != nil {
-		return "", ""
-	}
-	return payload["pickup_query"], payload["dropoff_query"]
+	return out
 }
 
-func buildPlaywrightOptionID(meta map[string]string, opt browserRuntimeOption, ordinal int) string {
-	payload := map[string]any{
-		"pickup_query":  strings.TrimSpace(meta["pickup_query"]),
-		"dropoff_query": strings.TrimSpace(meta["dropoff_query"]),
-		"product_name":  strings.TrimSpace(opt.ProductName),
-		"estimate_cents": opt.EstimateCents,
-		"ordinal":       ordinal,
+func mergeRuntimeMetadata(meta map[string]any, payload map[string]any) {
+	if meta == nil || payload == nil {
+		return
 	}
-	raw, _ := json.Marshal(payload)
-	return "pw_manual:" + base64.RawURLEncoding.EncodeToString(raw)
+	if sid, ok := nestedString(payload, "session_id"); ok {
+		meta["browser_use_session_id"] = sid
+	}
+	if pid, ok := nestedString(payload, "profile_id"); ok {
+		meta["browser_use_profile_id"] = pid
+	}
+	if liveURL, ok := nestedString(payload, "live_url"); ok {
+		meta["browser_use_live_url"] = liveURL
+	}
 }
 
-func buildPlaywrightBookingID(optionID, bookingURL string) string {
-	payload := map[string]string{
-		"option_id":    strings.TrimSpace(optionID),
-		"booking_url":  strings.TrimSpace(bookingURL),
-		"requested_at": time.Now().UTC().Format(time.RFC3339),
+func normalizeRuntimeOptions(payload map[string]any) ([]browserRuntimeOption, error) {
+	rawOptions, ok := payload["options"]
+	if !ok {
+		rawOptions = payload["ride_options"]
 	}
-	raw, _ := json.Marshal(payload)
-	return "pw_booking:" + base64.RawURLEncoding.EncodeToString(raw)
+	list, ok := rawOptions.([]any)
+	if !ok || len(list) == 0 {
+		return nil, errors.New("uber-browser: no ride options returned from browser-use")
+	}
+	out := make([]browserRuntimeOption, 0, len(list))
+	for idx, item := range list {
+		itemMap, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		opt := browserRuntimeOption{
+			ID:            stringCoalesce(stringFromAny(itemMap["option_id"]), stringFromAny(itemMap["id"])),
+			ProductName:   stringCoalesce(stringFromAny(itemMap["product_name"]), stringFromAny(itemMap["product"])),
+			Currency:      defaultIfEmpty(stringFromAny(itemMap["currency"]), "INR"),
+			EstimateCents: intCoalesce(intFromAny(itemMap["estimate_cents"]), intFromAny(itemMap["price_cents"])),
+			FareText:      stringFromAny(itemMap["fare_text"]),
+			ETASeconds:    intFromAny(itemMap["eta_seconds"]),
+			Surge:         floatFromAny(itemMap["surge_multiplier"]),
+		}
+		if opt.EstimateCents <= 0 && strings.TrimSpace(opt.FareText) != "" {
+			if cents, ok := parseFareCents(opt.FareText); ok {
+				opt.EstimateCents = cents
+			}
+		}
+		if strings.TrimSpace(opt.ProductName) == "" || opt.EstimateCents <= 0 {
+			continue
+		}
+		if strings.TrimSpace(opt.ID) == "" {
+			opt.ID = fmt.Sprintf("bu_opt_%d_%d", idx, time.Now().Unix())
+		}
+		out = append(out, opt)
+	}
+	if len(out) == 0 {
+		return nil, errors.New("uber-browser: browser-use returned options but none had valid product/price")
+	}
+	return out, nil
 }
 
-func decodePlaywrightBookingURL(bookingID string) string {
-	const prefix = "pw_booking:"
-	if !strings.HasPrefix(bookingID, prefix) {
+func nestedString(payload map[string]any, key string) (string, bool) {
+	value, ok := nestedValue(payload, key)
+	if !ok {
+		return "", false
+	}
+	out := strings.TrimSpace(stringFromAny(value))
+	if out == "" {
+		return "", false
+	}
+	return out, true
+}
+
+func nestedValue(payload map[string]any, key string) (any, bool) {
+	if payload == nil {
+		return nil, false
+	}
+	if v, ok := payload[key]; ok {
+		return v, true
+	}
+	parts := strings.Split(key, ".")
+	if len(parts) < 2 {
+		return nil, false
+	}
+	current := any(payload)
+	for _, part := range parts {
+		asMap, ok := current.(map[string]any)
+		if !ok {
+			return nil, false
+		}
+		next, ok := asMap[part]
+		if !ok {
+			return nil, false
+		}
+		current = next
+	}
+	return current, true
+}
+
+func extractOutputMap(payload map[string]any) map[string]any {
+	if payload == nil {
+		return map[string]any{}
+	}
+	for _, key := range []string{"output", "result", "data"} {
+		if raw, ok := payload[key]; ok {
+			switch typed := raw.(type) {
+			case map[string]any:
+				return typed
+			case string:
+				var out map[string]any
+				if json.Unmarshal([]byte(typed), &out) == nil {
+					return out
+				}
+			}
+		}
+	}
+	return payload
+}
+
+func extractBool(payload map[string]any, key string) (bool, bool) {
+	raw, ok := payload[key]
+	if !ok {
+		return false, false
+	}
+	switch typed := raw.(type) {
+	case bool:
+		return typed, true
+	case string:
+		switch strings.ToLower(strings.TrimSpace(typed)) {
+		case "true", "1", "yes":
+			return true, true
+		case "false", "0", "no":
+			return false, true
+		}
+	}
+	return false, false
+}
+
+func stringFromAny(v any) string {
+	switch typed := v.(type) {
+	case string:
+		return strings.TrimSpace(typed)
+	case json.Number:
+		return typed.String()
+	case float64:
+		return fmt.Sprintf("%.0f", typed)
+	case int:
+		return fmt.Sprintf("%d", typed)
+	default:
 		return ""
+	}
+}
+
+func intFromAny(v any) int {
+	switch typed := v.(type) {
+	case int:
+		return typed
+	case int64:
+		return int(typed)
+	case float64:
+		return int(typed)
+	case json.Number:
+		i, _ := typed.Int64()
+		return int(i)
+	case string:
+		var num float64
+		if err := json.Unmarshal([]byte(typed), &num); err == nil {
+			return int(num)
+		}
+	}
+	return 0
+}
+
+func floatFromAny(v any) float64 {
+	switch typed := v.(type) {
+	case float64:
+		return typed
+	case int:
+		return float64(typed)
+	case int64:
+		return float64(typed)
+	case json.Number:
+		f, _ := typed.Float64()
+		return f
+	case string:
+		var f float64
+		if err := json.Unmarshal([]byte(typed), &f); err == nil {
+			return f
+		}
+	}
+	return 0
+}
+
+func stringCoalesce(values ...string) string {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return strings.TrimSpace(value)
+		}
+	}
+	return ""
+}
+
+func intCoalesce(values ...int) int {
+	for _, value := range values {
+		if value > 0 {
+			return value
+		}
+	}
+	return 0
+}
+
+func stringFromMeta(meta map[string]any, key string) string {
+	if meta == nil {
+		return ""
+	}
+	return strings.TrimSpace(stringFromAny(meta[key]))
+}
+
+type browserUseBookingRef struct {
+	ProviderBookingID string `json:"provider_booking_id"`
+	SessionID         string `json:"session_id,omitempty"`
+	OptionID          string `json:"option_id,omitempty"`
+	DeepLink          string `json:"deep_link,omitempty"`
+}
+
+func buildBrowserUseBookingID(ref browserUseBookingRef) string {
+	raw, _ := json.Marshal(ref)
+	return "bu_booking:" + base64.RawURLEncoding.EncodeToString(raw)
+}
+
+func decodeBrowserUseBookingID(bookingID string) browserUseBookingRef {
+	const prefix = "bu_booking:"
+	if !strings.HasPrefix(bookingID, prefix) {
+		return browserUseBookingRef{ProviderBookingID: strings.TrimSpace(bookingID)}
 	}
 	decoded, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(bookingID, prefix))
 	if err != nil {
-		return ""
+		return browserUseBookingRef{ProviderBookingID: strings.TrimSpace(bookingID)}
 	}
-	var payload map[string]string
+	var payload browserUseBookingRef
 	if err := json.Unmarshal(decoded, &payload); err != nil {
-		return ""
+		return browserUseBookingRef{ProviderBookingID: strings.TrimSpace(bookingID)}
 	}
-	return strings.TrimSpace(payload["booking_url"])
+	if strings.TrimSpace(payload.ProviderBookingID) == "" {
+		payload.ProviderBookingID = strings.TrimSpace(bookingID)
+	}
+	return payload
+}
+
+type browserUseAPIKeyRoundTripper struct {
+	apiKey string
+	base   http.RoundTripper
+}
+
+func (rt *browserUseAPIKeyRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	base := rt.base
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	clone := req.Clone(req.Context())
+	clone.Header.Set("x-browser-use-api-key", rt.apiKey)
+	return base.RoundTrip(clone)
 }

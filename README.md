@@ -76,25 +76,28 @@ Use this when Uber OAuth sandbox scopes are blocked for API-based booking.
 1. Set `MARKETPLACE=uber-browser`.
 2. Set `UBER_BROWSER_SESSION_KEY` to a base64-encoded AES key:
    - `openssl rand -base64 32`
-3. Configure ADK runtime to use Playwright MCP tools:
-   - `UBER_BROWSER_RUNTIME=playwright-mcp`
-   - `npx @playwright/mcp@latest` must be available
-   - Optional on Linux hosts without Chrome channel:
-     - `UBER_BROWSER_MCP_BROWSER=chrome`
-     - `UBER_BROWSER_MCP_EXECUTABLE_PATH=/usr/bin/chromium`
-   - ADK loads Playwright MCP through `mcptoolset` in `ride_agent` when `MARKETPLACE=uber-browser`
-4. Run `go run ./cmd/agentic-uber browser-auth` once to complete login and persist encrypted browser session artifacts.
+3. Configure Browser Use Cloud MCP:
+   - `UBER_BROWSER_RUNTIME=browser-use-cloud`
+   - `BROWSER_USE_API_KEY=<your_browser_use_api_key>`
+   - Optional:
+     - `BROWSER_USE_MCP_ENDPOINT=https://api.browser-use.com/v3/mcp`
+     - `BROWSER_USE_MODEL=gpt-5.4-mini`
+   - ADK loads Browser Use Cloud MCP through `mcptoolset` in `ride_agent` when `MARKETPLACE=uber-browser`.
+4. Run `go run ./cmd/agentic-uber browser-auth`:
+   - it initializes a Browser Use session and prints a live URL
+   - complete Uber login in that live browser
+   - press Enter in the terminal to validate and persist encrypted browser session metadata
 5. Run `go run ./cmd/agentic-uber doctor` and then test using ADK web interface:
    - `go run ./cmd/agentic-uber web`
    - open `http://localhost:8000`
 
 Default browser adapter env values are listed in [`.env.example`](.env.example):
 - `UBER_BROWSER_SESSION_FILE=data/uber_browser_session.json.enc`
-- `UBER_BROWSER_HEADLESS=false`
 - `UBER_BROWSER_TIMEOUT_MS=45000`
 - `UBER_BROWSER_LOGIN_URL=https://m.uber.com/go/home`
 - `UBER_BROWSER_MAX_RETRIES=2`
-- `UBER_BROWSER_RUNTIME=playwright-mcp`
+- `UBER_BROWSER_RUNTIME=browser-use-cloud`
+- `BROWSER_USE_MCP_ENDPOINT=https://api.browser-use.com/v3/mcp`
 
 ## ADK web interface
 

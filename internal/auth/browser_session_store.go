@@ -20,6 +20,7 @@ type BrowserSessionArtifacts struct {
 	Cookies      []map[string]any  `json:"cookies,omitempty"`
 	LocalStorage map[string]string `json:"local_storage,omitempty"`
 	SessionStore map[string]string `json:"session_storage,omitempty"`
+	Metadata     map[string]any    `json:"metadata,omitempty"`
 }
 
 // BrowserSession stores persisted, encrypted browser authentication state.

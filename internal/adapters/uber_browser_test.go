@@ -19,7 +19,7 @@ type fakeBrowserRuntime struct {
 	err             error
 }
 
-func (f fakeBrowserRuntime) Bootstrap(context.Context) (browserRuntimeResult, error) {
+func (f fakeBrowserRuntime) Bootstrap(context.Context, *auth.BrowserSessionArtifacts) (browserRuntimeResult, error) {
 	return f.bootstrapResult, f.err
 }
 func (f fakeBrowserRuntime) ListOptions(context.Context, string, string, auth.BrowserSessionArtifacts) (browserRuntimeResult, error) {

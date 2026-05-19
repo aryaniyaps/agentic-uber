@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -163,11 +162,11 @@ func runDoctor(ctx context.Context) error {
 		report["token_ok"] = true
 	}
 	if marketplace == "uber-browser" {
-		runtime := strings.TrimSpace(strings.ToLower(envOr("UBER_BROWSER_RUNTIME", "playwright-mcp")))
+		runtime := strings.TrimSpace(strings.ToLower(envOr("UBER_BROWSER_RUNTIME", "browser-use-cloud")))
 		report["uber_browser_runtime"] = runtime
-		if runtime != "playwright-mcp" {
+		if runtime != "browser-use-cloud" && runtime != "browser-use" {
 			report["uber_browser_runtime_ok"] = false
-			report["uber_browser_runtime_error"] = fmt.Sprintf("unsupported UBER_BROWSER_RUNTIME %q (only playwright-mcp)", runtime)
+			report["uber_browser_runtime_error"] = fmt.Sprintf("unsupported UBER_BROWSER_RUNTIME %q (only browser-use-cloud)", runtime)
 		} else {
 			report["uber_browser_runtime_ok"] = true
 		}
@@ -185,22 +184,13 @@ func runDoctor(ctx context.Context) error {
 		} else {
 			report["uber_browser_session_key_ok"] = true
 		}
-		if runtime == "playwright-mcp" {
-			if _, err := exec.LookPath("npx"); err != nil {
-				report["playwright_mcp_ok"] = false
-				report["playwright_mcp_error"] = "npx is required to launch @playwright/mcp"
-			} else {
-				report["playwright_mcp_ok"] = true
-			}
-			if browserExec := strings.TrimSpace(envOr("UBER_BROWSER_MCP_EXECUTABLE_PATH", "")); browserExec != "" {
-				if _, err := os.Stat(browserExec); err != nil {
-					report["playwright_mcp_executable_ok"] = false
-					report["playwright_mcp_executable_error"] = err.Error()
-				} else {
-					report["playwright_mcp_executable_ok"] = true
-				}
-			}
+		if strings.TrimSpace(os.Getenv("BROWSER_USE_API_KEY")) == "" {
+			report["browser_use_api_key_ok"] = false
+			report["browser_use_api_key_error"] = "BROWSER_USE_API_KEY is required"
+		} else {
+			report["browser_use_api_key_ok"] = true
 		}
+		report["browser_use_endpoint"] = envOr("BROWSER_USE_MCP_ENDPOINT", "https://api.browser-use.com/v3/mcp")
 	}
 
 	if marketplace == "uber" {
@@ -246,10 +236,9 @@ func runDoctor(ctx context.Context) error {
 		runtimeOK, _ := report["uber_browser_runtime_ok"].(bool)
 		sessionOK, _ := report["uber_browser_session_ok"].(bool)
 		keyOK, _ := report["uber_browser_session_key_ok"].(bool)
-		playwrightOK, hasPlaywright := report["playwright_mcp_ok"].(bool)
-		execOK, hasExecCheck := report["playwright_mcp_executable_ok"].(bool)
-		if !runtimeOK || !sessionOK || !keyOK || (hasPlaywright && !playwrightOK) || (hasExecCheck && !execOK) {
-			return fmt.Errorf("doctor: uber-browser prerequisites missing (session/key/playwright-mcp), run `./bin/agentic-uber browser-auth`, ensure npx can launch @playwright/mcp, and set UBER_BROWSER_SESSION_KEY")
+		apiKeyOK, _ := report["browser_use_api_key_ok"].(bool)
+		if !runtimeOK || !sessionOK || !keyOK || !apiKeyOK {
+			return fmt.Errorf("doctor: uber-browser prerequisites missing (session/key/browser-use), run `./bin/agentic-uber browser-auth`, set UBER_BROWSER_SESSION_KEY, and set BROWSER_USE_API_KEY")
 		}
 	}
 	_ = ctx
@@ -264,10 +253,8 @@ func runBrowserAuth(ctx context.Context) error {
 		current = nil
 	}
 	if b, ok := current.(*adapters.UberBrowserAdapter); ok && b != nil {
-		if strings.EqualFold(envOr("UBER_BROWSER_RUNTIME", "playwright-mcp"), "playwright-mcp") {
-			if err := preparePlaywrightMCPLogin(ctx, envOr("UBER_BROWSER_LOGIN_URL", "https://m.uber.com/go/home"), envOr("UBER_BROWSER_HEADLESS", "false")); err != nil {
-				return err
-			}
+		if err := prepareBrowserUseCloudLogin(ctx); err != nil {
+			return err
 		}
 		fmt.Println("Starting browser authentication bootstrap...")
 		if err := b.BootstrapAuth(ctx); err != nil {
@@ -281,10 +268,8 @@ func runBrowserAuth(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if strings.EqualFold(envOr("UBER_BROWSER_RUNTIME", "playwright-mcp"), "playwright-mcp") {
-		if err := preparePlaywrightMCPLogin(ctx, envOr("UBER_BROWSER_LOGIN_URL", "https://m.uber.com/go/home"), envOr("UBER_BROWSER_HEADLESS", "false")); err != nil {
-			return err
-		}
+	if err := prepareBrowserUseCloudLogin(ctx); err != nil {
+		return err
 	}
 	fmt.Println("Starting browser authentication bootstrap...")
 	if err := adapter.BootstrapAuth(ctx); err != nil {
@@ -294,13 +279,42 @@ func runBrowserAuth(ctx context.Context) error {
 	return nil
 }
 
-func preparePlaywrightMCPLogin(ctx context.Context, loginURL string, headlessRaw string) error {
-	headless := strings.EqualFold(strings.TrimSpace(headlessRaw), "true") ||
-		strings.EqualFold(strings.TrimSpace(headlessRaw), "1")
-	if err := adapters.OpenPlaywrightMCPLogin(ctx, loginURL, headless); err != nil {
-		return fmt.Errorf("browser-auth: failed to open Playwright MCP login tab: %w", err)
+func prepareBrowserUseCloudLogin(ctx context.Context) error {
+	runtime := strings.TrimSpace(strings.ToLower(envOr("UBER_BROWSER_RUNTIME", "browser-use-cloud")))
+	if runtime != "browser-use-cloud" && runtime != "browser-use" {
+		return nil
 	}
-	fmt.Println("Complete Uber login in the opened Playwright browser tab, then press Enter to capture session artifacts.")
+	apiKey := strings.TrimSpace(envOr("BROWSER_USE_API_KEY", ""))
+	if apiKey == "" {
+		return fmt.Errorf("browser-auth: BROWSER_USE_API_KEY is required for browser-use-cloud runtime")
+	}
+	store, err := auth.NewBrowserSessionStore(
+		envOr("UBER_BROWSER_SESSION_FILE", "data/uber_browser_session.json.enc"),
+		strings.TrimSpace(envOr("UBER_BROWSER_SESSION_KEY", "")),
+	)
+	if err != nil {
+		return err
+	}
+	loginURL := envOr("UBER_BROWSER_LOGIN_URL", "https://m.uber.com/go/home")
+	endpoint := envOr("BROWSER_USE_MCP_ENDPOINT", "https://api.browser-use.com/v3/mcp")
+	liveURL, artifacts, err := adapters.OpenBrowserUseCloudLoginURL(ctx, endpoint, apiKey, loginURL)
+	if err != nil {
+		return fmt.Errorf("browser-auth: failed to bootstrap Browser Use cloud session: %w", err)
+	}
+	if err := store.Save(auth.BrowserSession{
+		SchemaVersion: auth.BrowserSessionSchemaVersion,
+		SavedAt:       time.Now().UTC(),
+		ExpiresAt:     time.Now().UTC().Add(24 * time.Hour),
+		Artifacts:     artifacts,
+	}); err != nil {
+		return err
+	}
+	if strings.TrimSpace(liveURL) != "" {
+		fmt.Printf("Open Browser Use live URL and complete Uber sign-in: %s\n", liveURL)
+	} else {
+		fmt.Println("Browser Use session initialized; complete Uber sign-in in the live Browser Use session.")
+	}
+	fmt.Println("After sign-in is complete, press Enter to validate and persist authenticated profile.")
 	_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
 	return nil
 }

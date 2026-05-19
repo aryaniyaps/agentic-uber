@@ -20,6 +20,21 @@ func TestNewMarketplaceAdapterFromEnv_UberBrowserRequiresKey(t *testing.T) {
 	}
 }
 
+func TestNewMarketplaceAdapterFromEnv_UberBrowserRequiresBrowserUseAPIKey(t *testing.T) {
+	t.Setenv("MARKETPLACE", "uber-browser")
+	t.Setenv("UBER_BROWSER_SESSION_KEY", "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=")
+	t.Setenv("BROWSER_USE_API_KEY", "")
+	t.Setenv("GOOGLE_MAPS_API_KEY", "test-key")
+
+	_, err := NewMarketplaceAdapterFromEnv()
+	if err == nil {
+		t.Fatal("NewMarketplaceAdapterFromEnv() error = nil, want non-nil")
+	}
+	if !strings.Contains(err.Error(), "BROWSER_USE_API_KEY") {
+		t.Fatalf("error = %q, want mention of BROWSER_USE_API_KEY", err.Error())
+	}
+}
+
 func TestNewMarketplaceAdapterFromEnv_UnsupportedMarketplace(t *testing.T) {
 	t.Setenv("MARKETPLACE", "unknown")
 	t.Setenv("GOOGLE_MAPS_API_KEY", "test-key")
