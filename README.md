@@ -32,7 +32,9 @@ OAuth and environment health checks:
 
 ```bash
 go run ./cmd/agentic-uber auth
+go run ./cmd/agentic-uber browser-auth
 go run ./cmd/agentic-uber doctor
+go run ./cmd/agentic-uber web
 ```
 
 `auth` and `console` automatically host the local OAuth callback endpoint at `http://127.0.0.1:8765/callback` (or your configured `UBER_REDIRECT_URI`) while running.
@@ -62,36 +64,48 @@ See [.cursor/plans/agentic_uber_system_a01e4d65.plan.md](.cursor/plans/agentic_u
 
 1. `cp .env.example .env` and set `LLM_PROVIDER` + corresponding API key.
 2. Fill `UBER_CLIENT_ID` and `UBER_CLIENT_SECRET`.
-3. Set up Pelias (one-time) with the Pelias Docker stack:
-   ```bash
-   make pelias-clone
-   make pelias-create
-   make pelias-bootstrap
-   # optional but required for real geocoding data:
-   # make pelias-import
-   make pelias-up
-   make pelias-test
-   ```
+3. Set a Google geocoding key (`GOOGLE_MAPS_API_KEY` preferred; `GOOGLE_API_KEY` also works).
 4. Run `go run ./cmd/agentic-uber auth`, complete OAuth in the browser, and the callback is captured automatically.
 5. Run `go run ./cmd/agentic-uber doctor` (or use `MARKETPLACE=deeplink` fallback).
 6. Start `go run ./cmd/agentic-uber console` and interact normally.
 
-## Pelias via pelias/docker
+## Browser adapter (`MARKETPLACE=uber-browser`)
 
-This project now includes a helper script that wraps [`pelias/docker`](https://github.com/pelias/docker):
+Use this when Uber OAuth sandbox scopes are blocked for API-based booking.
 
-- `make pelias-clone` - clone Pelias Docker repo into `.local/pelias/docker`
-- `make pelias-create` - create project config (`projects/agentic-uber/pelias.json`)
-- `make pelias-bootstrap` - pull containers and bring up Elasticsearch
-- `make pelias-import` - run full import pipeline (long-running)
-- `make pelias-up` / `make pelias-down` - start/stop Pelias services
-- `make pelias-status` - container status
-- `make pelias-test` - smoke-test `/v1/search` at `PELIAS_BASE_URL`
+1. Set `MARKETPLACE=uber-browser`.
+2. Set `UBER_BROWSER_SESSION_KEY` to a base64-encoded AES key:
+   - `openssl rand -base64 32`
+3. Configure ADK runtime to use Playwright MCP tools:
+   - `UBER_BROWSER_RUNTIME=playwright-mcp`
+   - `npx @playwright/mcp@latest` must be available
+   - Optional on Linux hosts without Chrome channel:
+     - `UBER_BROWSER_MCP_BROWSER=chrome`
+     - `UBER_BROWSER_MCP_EXECUTABLE_PATH=/usr/bin/chromium`
+   - ADK loads Playwright MCP through `mcptoolset` in `ride_agent` when `MARKETPLACE=uber-browser`
+4. Run `go run ./cmd/agentic-uber browser-auth` once to complete login and persist encrypted browser session artifacts.
+5. Run `go run ./cmd/agentic-uber doctor` and then test using ADK web interface:
+   - `go run ./cmd/agentic-uber web`
+   - open `http://localhost:8000`
 
-Defaults:
+Default browser adapter env values are listed in [`.env.example`](.env.example):
+- `UBER_BROWSER_SESSION_FILE=data/uber_browser_session.json.enc`
+- `UBER_BROWSER_HEADLESS=false`
+- `UBER_BROWSER_TIMEOUT_MS=45000`
+- `UBER_BROWSER_LOGIN_URL=https://m.uber.com/go/home`
+- `UBER_BROWSER_MAX_RETRIES=2`
+- `UBER_BROWSER_RUNTIME=playwright-mcp`
 
-- `PELIAS_BASE_URL=http://localhost:4000`
-- `PELIAS_PROJECT_NAME=agentic-uber` (override if needed)
+## ADK web interface
+
+Use the ADK web interface for manual agent testing (development only):
+
+```bash
+go run ./cmd/agentic-uber web
+```
+
+Then open `http://localhost:8000` and test the `ride_agent` flow there.
+Reference: [ADK web interface docs](https://adk.dev/runtime/web-interface/).
 
 ## Uber sandbox OAuth flow
 

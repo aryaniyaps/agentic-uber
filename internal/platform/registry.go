@@ -14,32 +14,51 @@ import (
 
 // NewMarketplaceAdapterFromEnv builds the configured marketplace adapter.
 func NewMarketplaceAdapterFromEnv() (adapters.MarketplaceAdapter, error) {
-	resolver, err := newResolverFromEnv()
-	if err != nil {
-		return nil, err
-	}
-
 	switch strings.ToLower(strings.TrimSpace(envOr("MARKETPLACE", "uber"))) {
 	case "uber", "":
+		resolver, err := newResolverFromEnv()
+		if err != nil {
+			return nil, err
+		}
 		tokenFile := envOr("UBER_TOKEN_FILE", "data/uber_tokens.json")
 		return adapters.NewUberRidersAdapter(auth.FileTokenProvider{Path: tokenFile}, resolver), nil
+	case "uber-browser":
+		adapter, err := adapters.NewUberBrowserAdapterFromEnv(nil)
+		if err != nil {
+			return nil, err
+		}
+		return adapter, nil
 	case "deeplink":
+		resolver, err := newResolverFromEnv()
+		if err != nil {
+			return nil, err
+		}
 		return adapters.NewUberDeeplinkAdapter(resolver), nil
 	default:
-		return nil, fmt.Errorf("platform: unsupported MARKETPLACE %q (want uber or deeplink)", os.Getenv("MARKETPLACE"))
+		return nil, fmt.Errorf("platform: unsupported MARKETPLACE %q (want uber, uber-browser, or deeplink)", os.Getenv("MARKETPLACE"))
 	}
 }
 
 func newResolverFromEnv() (location.Resolver, error) {
-	baseURL := envOr("PELIAS_BASE_URL", "")
-	if strings.TrimSpace(baseURL) == "" {
-		return nil, fmt.Errorf("platform: PELIAS_BASE_URL is required")
+	apiKey := strings.TrimSpace(envOr("GOOGLE_MAPS_API_KEY", ""))
+	if apiKey == "" {
+		apiKey = strings.TrimSpace(envOr("GOOGLE_API_KEY", ""))
 	}
-	timeoutMS := envInt("PELIAS_TIMEOUT_MS", 5000)
+	if apiKey == "" {
+		apiKey = strings.TrimSpace(envOr("GEMINI_API_KEY", ""))
+	}
+	if apiKey == "" {
+		return nil, fmt.Errorf("platform: GOOGLE_MAPS_API_KEY (or GOOGLE_API_KEY/GEMINI_API_KEY) is required")
+	}
+	timeoutMS := envInt("GOOGLE_GEOCODING_TIMEOUT_MS", 5000)
 	if timeoutMS <= 0 {
 		timeoutMS = 5000
 	}
-	return location.NewPeliasResolver(baseURL, envOr("PELIAS_API_KEY", ""), time.Duration(timeoutMS)*time.Millisecond)
+	return location.NewGoogleGeocodingResolver(
+		envOr("GOOGLE_GEOCODING_BASE_URL", ""),
+		apiKey,
+		time.Duration(timeoutMS)*time.Millisecond,
+	)
 }
 
 func envOr(key, fallback string) string {

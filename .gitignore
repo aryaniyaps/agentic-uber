@@ -10,6 +10,3 @@ bin/
 *.exe
 *.test
 vendor/
-
-# Local Pelias docker clone/data
-.local/

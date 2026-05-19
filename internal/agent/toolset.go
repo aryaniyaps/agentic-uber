@@ -3,11 +3,13 @@ package agent
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	adktool "google.golang.org/adk/tool"
 	"google.golang.org/adk/tool/functiontool"
 
 	"github.com/aryaniyaps/agentic-uber/internal/booking"
+	"github.com/aryaniyaps/agentic-uber/internal/debuglog"
 	"github.com/aryaniyaps/agentic-uber/internal/domain"
 	"github.com/aryaniyaps/agentic-uber/internal/location"
 )
@@ -92,13 +94,56 @@ type getActionLogResult struct {
 }
 
 func resolveAndRequireCoordinates(ctx context.Context, svc *booking.Service, query string) (domain.Location, error) {
+	// #region agent log
+	debuglog.Emit("pre-fix-1", "H1", "internal/agent/toolset.go:resolveAndRequireCoordinates", "resolve start", map[string]any{
+		"platform_id": svc.PlatformID(),
+		"query":       query,
+	})
+	// #endregion
 	loc, err := svc.ResolveLocation(ctx, query)
 	if err != nil {
+		// #region agent log
+		debuglog.Emit("pre-fix-1", "H2", "internal/agent/toolset.go:resolveAndRequireCoordinates", "resolve error", map[string]any{
+			"platform_id": svc.PlatformID(),
+			"query":       query,
+			"error":       err.Error(),
+		})
+		// #endregion
 		return domain.Location{}, err
 	}
+	// Browser adapter can operate directly on free-form text entered in the Uber web UI.
+	if strings.EqualFold(svc.PlatformID(), "uber-browser") {
+		if strings.TrimSpace(loc.Address) == "" {
+			loc.Address = strings.TrimSpace(query)
+		}
+		// #region agent log
+		debuglog.Emit("pre-fix-1", "H1", "internal/agent/toolset.go:resolveAndRequireCoordinates", "browser adapter bypass coordinates", map[string]any{
+			"platform_id": svc.PlatformID(),
+			"address":     loc.Address,
+			"latitude":    loc.Latitude,
+			"longitude":   loc.Longitude,
+		})
+		// #endregion
+		return loc, nil
+	}
 	if !location.HasCoordinates(loc) {
+		// #region agent log
+		debuglog.Emit("pre-fix-1", "H1", "internal/agent/toolset.go:resolveAndRequireCoordinates", "non-browser missing coordinates", map[string]any{
+			"platform_id": svc.PlatformID(),
+			"address":     loc.Address,
+			"query":       query,
+		})
+		// #endregion
 		return domain.Location{}, fmt.Errorf("location %q could not be resolved to coordinates", query)
 	}
+	// #region agent log
+	debuglog.Emit("pre-fix-1", "H1", "internal/agent/toolset.go:resolveAndRequireCoordinates", "non-browser coordinates ok", map[string]any{
+		"platform_id": svc.PlatformID(),
+		"address":     loc.Address,
+		"latitude":    loc.Latitude,
+		"longitude":   loc.Longitude,
+	})
+	// #endregion
 	return loc, nil
 }
 
@@ -144,18 +189,44 @@ func NewTools(svc *booking.Service) ([]adktool.Tool, error) {
 		Name:        "discover_ride_options",
 		Description: "Discover available ride options for pickup and dropoff.",
 	}, func(ctx adktool.Context, args discoverRideOptionsArgs) (discoverRideOptionsResult, error) {
+		// #region agent log
+		debuglog.Emit("pre-fix-2", "H6", "internal/agent/toolset.go:discover_ride_options", "discover tool invoked", map[string]any{
+			"pickup_query":  args.PickupQuery,
+			"dropoff_query": args.DropoffQuery,
+		})
+		// #endregion
 		pickup, err := resolveAndRequireCoordinates(context.Background(), svc, args.PickupQuery)
 		if err != nil {
+			// #region agent log
+			debuglog.Emit("pre-fix-2", "H6", "internal/agent/toolset.go:discover_ride_options", "pickup resolve failed", map[string]any{
+				"error": err.Error(),
+			})
+			// #endregion
 			return discoverRideOptionsResult{}, err
 		}
 		dropoff, err := resolveAndRequireCoordinates(context.Background(), svc, args.DropoffQuery)
 		if err != nil {
+			// #region agent log
+			debuglog.Emit("pre-fix-2", "H6", "internal/agent/toolset.go:discover_ride_options", "dropoff resolve failed", map[string]any{
+				"error": err.Error(),
+			})
+			// #endregion
 			return discoverRideOptionsResult{}, err
 		}
 		options, err := svc.DiscoverOptions(context.Background(), pickup, dropoff, nil)
 		if err != nil {
+			// #region agent log
+			debuglog.Emit("pre-fix-2", "H6", "internal/agent/toolset.go:discover_ride_options", "discover options failed", map[string]any{
+				"error": err.Error(),
+			})
+			// #endregion
 			return discoverRideOptionsResult{}, err
 		}
+		// #region agent log
+		debuglog.Emit("pre-fix-2", "H6", "internal/agent/toolset.go:discover_ride_options", "discover options success", map[string]any{
+			"options_count": len(options),
+		})
+		// #endregion
 		out := make([]rideOptionDTO, 0, len(options))
 		for _, o := range options {
 			out = append(out, toOptionDTO(o))
@@ -175,6 +246,9 @@ func NewTools(svc *booking.Service) ([]adktool.Tool, error) {
 	}, func(ctx adktool.Context, args comparePricesArgs) (comparePricesResult, error) {
 		// We intentionally ask users to call discover first. This keeps adapters stateless.
 		if len(args.OptionIDs) == 0 {
+			// #region agent log
+			debuglog.Emit("pre-fix-2", "H7", "internal/agent/toolset.go:compare_prices", "compare called without option_ids", map[string]any{})
+			// #endregion
 			return comparePricesResult{}, fmt.Errorf("compare_prices requires option_ids from discover_ride_options")
 		}
 		out := make([]rideOptionDTO, 0, len(args.OptionIDs))

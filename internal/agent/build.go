@@ -3,9 +3,15 @@ package agent
 import (
 	"context"
 	"fmt"
+	"os"
+	"os/exec"
+	"strings"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	adkagent "google.golang.org/adk/agent"
 	"google.golang.org/adk/agent/llmagent"
+	adktool "google.golang.org/adk/tool"
+	"google.golang.org/adk/tool/mcptoolset"
 
 	"github.com/aryaniyaps/agentic-uber/internal/booking"
 	appmodel "github.com/aryaniyaps/agentic-uber/internal/model"
@@ -32,12 +38,17 @@ func Build(ctx context.Context, svc *booking.Service) (adkagent.Agent, error) {
 	if err != nil {
 		return nil, err
 	}
+	toolsets, err := maybePlaywrightToolsets()
+	if err != nil {
+		return nil, err
+	}
 	return llmagent.New(llmagent.Config{
 		Name:        "ride_agent",
 		Description: "Books and manages Uber rides with user confirmations.",
 		Model:       llm,
 		Instruction: rideAgentInstruction,
 		Tools:       tools,
+		Toolsets:    toolsets,
 	})
 }
 
@@ -69,4 +80,52 @@ func compareSummary(options []rideOptionDTO) map[string]any {
 
 func confirmationHint(action string, details map[string]any) string {
 	return fmt.Sprintf("%s. Please confirm to continue.", action)
+}
+
+func maybePlaywrightToolsets() ([]adktool.Toolset, error) {
+	if !strings.EqualFold(strings.TrimSpace(os.Getenv("MARKETPLACE")), "uber-browser") {
+		return nil, nil
+	}
+	cmd := playwrightMCPCommand(envBool("UBER_BROWSER_HEADLESS", false))
+	toolset, err := mcptoolset.New(mcptoolset.Config{
+		Transport: &mcp.CommandTransport{
+			Command: cmd,
+		},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("agent: create playwright mcp toolset: %w", err)
+	}
+	return []adktool.Toolset{toolset}, nil
+}
+
+func envBool(key string, fallback bool) bool {
+	raw := strings.TrimSpace(strings.ToLower(os.Getenv(key)))
+	switch raw {
+	case "1", "true", "yes", "y", "on":
+		return true
+	case "0", "false", "no", "n", "off":
+		return false
+	default:
+		return fallback
+	}
+}
+
+func playwrightMCPCommand(headless bool) *exec.Cmd {
+	args := []string{"@playwright/mcp@latest", "--isolated"}
+	if headless {
+		args = append(args, "--headless")
+	}
+	if browser := strings.TrimSpace(os.Getenv("UBER_BROWSER_MCP_BROWSER")); browser != "" {
+		args = append(args, "--browser", browser)
+	}
+	executable := strings.TrimSpace(os.Getenv("UBER_BROWSER_MCP_EXECUTABLE_PATH"))
+	if executable == "" {
+		if fallback, err := exec.LookPath("chromium"); err == nil {
+			executable = fallback
+		}
+	}
+	if executable != "" {
+		args = append(args, "--executable-path", executable)
+	}
+	return exec.Command("npx", args...)
 }

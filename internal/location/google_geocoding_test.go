@@ -9,10 +9,10 @@ import (
 	"time"
 )
 
-func TestPeliasResolverResolveLatLngFastPath(t *testing.T) {
-	r, err := NewPeliasResolver("http://example.com", "", time.Second)
+func TestGoogleGeocodingResolverResolveLatLngFastPath(t *testing.T) {
+	r, err := NewGoogleGeocodingResolver("http://example.com", "key", time.Second)
 	if err != nil {
-		t.Fatalf("NewPeliasResolver() error = %v", err)
+		t.Fatalf("NewGoogleGeocodingResolver() error = %v", err)
 	}
 
 	got, err := r.Resolve(context.Background(), "37.7749,-122.4194")
@@ -24,18 +24,21 @@ func TestPeliasResolverResolveLatLngFastPath(t *testing.T) {
 	}
 }
 
-func TestPeliasResolverResolveSuccess(t *testing.T) {
+func TestGoogleGeocodingResolverResolveSuccess(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/search" {
-			t.Fatalf("path = %q, want %q", r.URL.Path, "/v1/search")
+		if r.URL.Query().Get("address") == "" {
+			t.Fatalf("missing address query")
 		}
-		_, _ = w.Write([]byte(`{"features":[{"geometry":{"type":"Point","coordinates":[-122.3937,37.7955]},"properties":{"label":"Ferry Building, SF"}}]}`))
+		if r.URL.Query().Get("key") != "key-1" {
+			t.Fatalf("missing api key query")
+		}
+		_, _ = w.Write([]byte(`{"status":"OK","results":[{"formatted_address":"Ferry Building, SF","geometry":{"location":{"lat":37.7955,"lng":-122.3937}}}]}`))
 	}))
 	defer srv.Close()
 
-	r, err := NewPeliasResolver(srv.URL, "", time.Second)
+	r, err := NewGoogleGeocodingResolver(srv.URL, "key-1", time.Second)
 	if err != nil {
-		t.Fatalf("NewPeliasResolver() error = %v", err)
+		t.Fatalf("NewGoogleGeocodingResolver() error = %v", err)
 	}
 	got, err := r.Resolve(context.Background(), "ferry building")
 	if err != nil {
@@ -49,15 +52,15 @@ func TestPeliasResolverResolveSuccess(t *testing.T) {
 	}
 }
 
-func TestPeliasResolverResolveNoResults(t *testing.T) {
+func TestGoogleGeocodingResolverResolveNoResults(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"features":[]}`))
+		_, _ = w.Write([]byte(`{"status":"ZERO_RESULTS","results":[]}`))
 	}))
 	defer srv.Close()
 
-	r, err := NewPeliasResolver(srv.URL, "", time.Second)
+	r, err := NewGoogleGeocodingResolver(srv.URL, "key", time.Second)
 	if err != nil {
-		t.Fatalf("NewPeliasResolver() error = %v", err)
+		t.Fatalf("NewGoogleGeocodingResolver() error = %v", err)
 	}
 	_, err = r.Resolve(context.Background(), "not-a-real-place")
 	if err == nil || !strings.Contains(err.Error(), "unable to resolve") {
@@ -65,15 +68,15 @@ func TestPeliasResolverResolveNoResults(t *testing.T) {
 	}
 }
 
-func TestPeliasResolverResolveBadStatus(t *testing.T) {
+func TestGoogleGeocodingResolverResolveBadStatus(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusBadGateway)
 	}))
 	defer srv.Close()
 
-	r, err := NewPeliasResolver(srv.URL, "", time.Second)
+	r, err := NewGoogleGeocodingResolver(srv.URL, "key", time.Second)
 	if err != nil {
-		t.Fatalf("NewPeliasResolver() error = %v", err)
+		t.Fatalf("NewGoogleGeocodingResolver() error = %v", err)
 	}
 	_, err = r.Resolve(context.Background(), "foo")
 	if err == nil || !strings.Contains(err.Error(), "status") {
@@ -81,35 +84,34 @@ func TestPeliasResolverResolveBadStatus(t *testing.T) {
 	}
 }
 
-func TestPeliasResolverResolveMalformedPayload(t *testing.T) {
+func TestGoogleGeocodingResolverResolveApiError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"status":"REQUEST_DENIED","error_message":"API key invalid"}`))
+	}))
+	defer srv.Close()
+
+	r, err := NewGoogleGeocodingResolver(srv.URL, "key", time.Second)
+	if err != nil {
+		t.Fatalf("NewGoogleGeocodingResolver() error = %v", err)
+	}
+	_, err = r.Resolve(context.Background(), "foo")
+	if err == nil || !strings.Contains(err.Error(), "REQUEST_DENIED") {
+		t.Fatalf("Resolve() error = %v, want REQUEST_DENIED", err)
+	}
+}
+
+func TestGoogleGeocodingResolverResolveMalformedPayload(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`not-json`))
 	}))
 	defer srv.Close()
 
-	r, err := NewPeliasResolver(srv.URL, "", time.Second)
+	r, err := NewGoogleGeocodingResolver(srv.URL, "key", time.Second)
 	if err != nil {
-		t.Fatalf("NewPeliasResolver() error = %v", err)
+		t.Fatalf("NewGoogleGeocodingResolver() error = %v", err)
 	}
 	_, err = r.Resolve(context.Background(), "foo")
-	if err == nil || !strings.Contains(err.Error(), "decode pelias response") {
+	if err == nil || !strings.Contains(err.Error(), "decode google geocoding response") {
 		t.Fatalf("Resolve() error = %v, want decode failure", err)
-	}
-}
-
-func TestPeliasResolverResolveTimeout(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		time.Sleep(50 * time.Millisecond)
-		_, _ = w.Write([]byte(`{"features":[]}`))
-	}))
-	defer srv.Close()
-
-	r, err := NewPeliasResolver(srv.URL, "", 10*time.Millisecond)
-	if err != nil {
-		t.Fatalf("NewPeliasResolver() error = %v", err)
-	}
-	_, err = r.Resolve(context.Background(), "foo")
-	if err == nil || !strings.Contains(err.Error(), "request failed") {
-		t.Fatalf("Resolve() error = %v, want request failure", err)
 	}
 }

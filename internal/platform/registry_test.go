@@ -1,0 +1,32 @@
+package platform
+
+import (
+	"os"
+	"strings"
+	"testing"
+)
+
+func TestNewMarketplaceAdapterFromEnv_UberBrowserRequiresKey(t *testing.T) {
+	t.Setenv("MARKETPLACE", "uber-browser")
+	t.Setenv("UBER_BROWSER_SESSION_KEY", "")
+	t.Setenv("GOOGLE_MAPS_API_KEY", "test-key")
+
+	_, err := NewMarketplaceAdapterFromEnv()
+	if err == nil {
+		t.Fatal("NewMarketplaceAdapterFromEnv() error = nil, want non-nil")
+	}
+	if !strings.Contains(err.Error(), "UBER_BROWSER_SESSION_KEY") {
+		t.Fatalf("error = %q, want mention of UBER_BROWSER_SESSION_KEY", err.Error())
+	}
+}
+
+func TestNewMarketplaceAdapterFromEnv_UnsupportedMarketplace(t *testing.T) {
+	t.Setenv("MARKETPLACE", "unknown")
+	t.Setenv("GOOGLE_MAPS_API_KEY", "test-key")
+	defer os.Unsetenv("MARKETPLACE")
+
+	_, err := NewMarketplaceAdapterFromEnv()
+	if err == nil {
+		t.Fatal("NewMarketplaceAdapterFromEnv() error = nil, want non-nil")
+	}
+}

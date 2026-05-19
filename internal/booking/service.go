@@ -11,6 +11,7 @@ import (
 
 	"github.com/aryaniyaps/agentic-uber/internal/actionlog"
 	"github.com/aryaniyaps/agentic-uber/internal/adapters"
+	"github.com/aryaniyaps/agentic-uber/internal/debuglog"
 	"github.com/aryaniyaps/agentic-uber/internal/domain"
 )
 
@@ -48,6 +49,9 @@ func (s *Service) RunID() string { return s.runID }
 // ActionLogPath returns current run JSONL path.
 func (s *Service) ActionLogPath() string { return s.logs.Path() }
 
+// PlatformID returns the active marketplace adapter id.
+func (s *Service) PlatformID() string { return s.adapter.PlatformID() }
+
 // ResolveLocation maps free-form input to a location.
 func (s *Service) ResolveLocation(ctx context.Context, query string) (domain.Location, error) {
 	return s.adapter.ResolveLocation(ctx, query)
@@ -55,10 +59,29 @@ func (s *Service) ResolveLocation(ctx context.Context, query string) (domain.Loc
 
 // DiscoverOptions fetches ride options and caches them by id.
 func (s *Service) DiscoverOptions(ctx context.Context, pickup, dropoff domain.Location, when *time.Time) ([]domain.RideOption, error) {
+	// #region agent log
+	debuglog.Emit("pre-fix-2", "H6", "internal/booking/service.go:DiscoverOptions", "service discover start", map[string]any{
+		"platform_id":      s.adapter.PlatformID(),
+		"pickup_address":   pickup.Address,
+		"dropoff_address":  dropoff.Address,
+		"pickup_latitude":  pickup.Latitude,
+		"dropoff_latitude": dropoff.Latitude,
+	})
+	// #endregion
 	opts, err := s.adapter.ListOptions(ctx, pickup, dropoff, when)
 	if err != nil {
+		// #region agent log
+		debuglog.Emit("pre-fix-2", "H6", "internal/booking/service.go:DiscoverOptions", "service discover failed", map[string]any{
+			"error": err.Error(),
+		})
+		// #endregion
 		return nil, err
 	}
+	// #region agent log
+	debuglog.Emit("pre-fix-2", "H6", "internal/booking/service.go:DiscoverOptions", "service discover adapter options returned", map[string]any{
+		"options_count": len(opts),
+	})
+	// #endregion
 	sort.Slice(opts, func(i, j int) bool {
 		return opts[i].EstimateCents < opts[j].EstimateCents
 	})
