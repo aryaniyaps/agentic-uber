@@ -34,6 +34,15 @@ type loginResult struct {
 	Marketplace string `json:"marketplace,omitempty"`
 }
 
+type importCookiesArgs struct {
+	Cookies string `json:"cookies,omitempty" jsonschema:"Optional JSON array of Playwright-format Uber cookies. If empty, reads ~/.striderlabs/uber/cookies.import.json."`
+}
+type importCookiesResult struct {
+	Status      string `json:"status"`
+	Message     string `json:"message"`
+	Marketplace string `json:"marketplace,omitempty"`
+}
+
 type logoutArgs struct{}
 type logoutResult struct {
 	Status      string `json:"status"`
@@ -171,7 +180,7 @@ func NewTools(svc *booking.Service) ([]adktool.Tool, error) {
 
 	loginTool, err := functiontool.New(functiontool.Config{
 		Name:        "login",
-		Description: "Start or resume Uber authentication. Credentials are never accepted via tool calls.",
+		Description: "Start Uber sign-in only when status reports unauthenticated. Opens the native Playwright browser once; saved cookies are reused on later runs. Never accepts passwords via tool calls.",
 	}, func(ctx adktool.Context, _ loginArgs) (loginResult, error) {
 		auth, err := svc.Login(context.Background())
 		if err != nil {
@@ -191,6 +200,24 @@ func NewTools(svc *booking.Service) ([]adktool.Tool, error) {
 			Message:     auth.Message,
 			Command:     auth.LoginCommand,
 			LiveURL:     auth.LiveURL,
+			Marketplace: auth.Marketplace,
+		}, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	importCookiesTool, err := functiontool.New(functiontool.Config{
+		Name:        "import_cookies",
+		Description: "Legacy WSL cookie handoff only. On native Windows use login instead; Playwright persists cookies automatically.",
+	}, func(ctx adktool.Context, args importCookiesArgs) (importCookiesResult, error) {
+		auth, err := svc.ImportCookies(context.Background(), strings.TrimSpace(args.Cookies))
+		if err != nil {
+			return importCookiesResult{}, err
+		}
+		return importCookiesResult{
+			Status:      "ok",
+			Message:     auth.Message,
 			Marketplace: auth.Marketplace,
 		}, nil
 	})
@@ -249,7 +276,7 @@ func NewTools(svc *booking.Service) ([]adktool.Tool, error) {
 
 	getFareEstimateTool, err := functiontool.New(functiontool.Config{
 		Name:        "get_fare_estimate",
-		Description: "Get fare estimates for available ride options.",
+		Description: "Get real fare estimates from authenticated Uber web (requires login). No placeholder preview pricing.",
 	}, func(ctx adktool.Context, args routeOptionsArgs) (rideOptionsResult, error) {
 		return discoverOptionsWithRoute(svc, args.Pickup, args.Destination)
 	})
@@ -259,7 +286,7 @@ func NewTools(svc *booking.Service) ([]adktool.Tool, error) {
 
 	getRideOptionsTool, err := functiontool.New(functiontool.Config{
 		Name:        "get_ride_options",
-		Description: "Get available ride types with pricing and ETAs.",
+		Description: "Get real ride types with pricing and ETAs from authenticated Uber web (requires login).",
 	}, func(ctx adktool.Context, args routeOptionsArgs) (rideOptionsResult, error) {
 		return discoverOptionsWithRoute(svc, args.Pickup, args.Destination)
 	})
@@ -427,6 +454,7 @@ func NewTools(svc *booking.Service) ([]adktool.Tool, error) {
 	return []adktool.Tool{
 		statusTool,
 		loginTool,
+		importCookiesTool,
 		logoutTool,
 		setPickupTool,
 		setDestinationTool,
@@ -454,6 +482,15 @@ func discoverOptionsWithRoute(svc *booking.Service, pickupOverride, destinationO
 	}
 	if strings.TrimSpace(destinationQuery) == "" {
 		return rideOptionsResult{}, fmt.Errorf("no destination set; call set_destination first or provide destination")
+	}
+	if strings.EqualFold(svc.PlatformID(), "uber-browser") {
+		auth, err := svc.AuthStatus(context.Background())
+		if err != nil {
+			return rideOptionsResult{}, err
+		}
+		if !auth.Authenticated {
+			return rideOptionsResult{}, fmt.Errorf("not authenticated: %s — run the login tool first", auth.Message)
+		}
 	}
 	pickup, err := resolveAndRequireCoordinates(context.Background(), svc, pickupQuery)
 	if err != nil {

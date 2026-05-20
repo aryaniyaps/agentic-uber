@@ -236,6 +236,16 @@ func (s *Service) Logout(ctx context.Context) error {
 
 // Login starts browser auth flow when supported and returns latest auth status.
 func (s *Service) Login(ctx context.Context) (adapters.AuthStatus, error) {
+<<<<<<< HEAD
+=======
+	status, err := s.AuthStatus(ctx)
+	if err != nil {
+		return adapters.AuthStatus{}, err
+	}
+	if status.Authenticated {
+		return status, nil
+	}
+>>>>>>> 7f76eba (Improve Windows browser auth and m.uber.com ride selectors for real fares.)
 	if boot, ok := s.adapter.(adapters.AuthBootstrapCapable); ok {
 		if err := boot.BootstrapAuth(ctx); err != nil {
 			return adapters.AuthStatus{}, err
@@ -244,6 +254,20 @@ func (s *Service) Login(ctx context.Context) (adapters.AuthStatus, error) {
 	return s.AuthStatus(ctx)
 }
 
+<<<<<<< HEAD
+=======
+// ImportCookies completes Windows browser handoff auth when supported.
+func (s *Service) ImportCookies(ctx context.Context, cookiesJSON string) (adapters.AuthStatus, error) {
+	if capable, ok := s.adapter.(adapters.AuthImportCookiesCapable); ok {
+		if err := capable.ImportCookies(ctx, cookiesJSON); err != nil {
+			return adapters.AuthStatus{}, err
+		}
+		return s.AuthStatus(ctx)
+	}
+	return adapters.AuthStatus{}, fmt.Errorf("booking: import_cookies is not supported for marketplace %q", s.adapter.PlatformID())
+}
+
+>>>>>>> 7f76eba (Improve Windows browser auth and m.uber.com ride selectors for real fares.)
 // GetRideHistory returns historical rides when supported.
 func (s *Service) GetRideHistory(ctx context.Context, limit int) ([]domain.RideHistoryEntry, error) {
 	if capable, ok := s.adapter.(adapters.RideHistoryCapable); ok {

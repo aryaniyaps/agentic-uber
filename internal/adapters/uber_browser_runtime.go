@@ -49,10 +49,11 @@ type browserRuntimeResult struct {
 }
 
 type uberBrowserRuntimeConfig struct {
-	Provider    string
-	LoginURL    string
-	Timeout     time.Duration
-	MaxRetries  int
+	Provider     string
+	LoginURL     string
+	Timeout      time.Duration
+	LoginTimeout time.Duration
+	MaxRetries   int
 	Endpoint    string
 	APIKey      string
 	Model       string
@@ -784,6 +785,9 @@ func normalizeRuntimeOptions(payload map[string]any) ([]browserRuntimeOption, er
 			}
 		}
 		if strings.TrimSpace(opt.ProductName) == "" {
+			continue
+		}
+		if isPreviewRideOption(opt.ID, opt.ProductName) {
 			continue
 		}
 		if strings.TrimSpace(opt.ID) == "" {

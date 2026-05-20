@@ -17,9 +17,10 @@ import (
 )
 
 type uberPlaywrightRuntime struct {
-	loginURL   string
-	maxRetries int
-	client     *playwrightMCPClient
+	loginURL     string
+	loginWaitSec int
+	maxRetries   int
+	client       *playwrightMCPClient
 }
 
 func newUberPlaywrightRuntime(cfg uberBrowserRuntimeConfig) (*uberPlaywrightRuntime, error) {
@@ -31,10 +32,15 @@ func newUberPlaywrightRuntime(cfg uberBrowserRuntimeConfig) (*uberPlaywrightRunt
 	if len(args) == 0 {
 		args = []string{"-y", "@striderlabs/mcp-uber"}
 	}
+	loginTimeout := cfg.LoginTimeout
+	if loginTimeout <= 0 {
+		loginTimeout = 4 * time.Minute
+	}
 	client, err := newPlaywrightMCPClient(playwrightMCPConfig{
-		Command: command,
-		Args:    args,
-		Timeout: cfg.Timeout,
+		Command:      command,
+		Args:         args,
+		Timeout:      cfg.Timeout,
+		LoginTimeout: loginTimeout,
 		Env: map[string]string{
 			"PLAYWRIGHT_MCP_EXECUTABLE_PATH": strings.TrimSpace(cfg.Executable),
 		},
@@ -50,44 +56,118 @@ func newUberPlaywrightRuntime(cfg uberBrowserRuntimeConfig) (*uberPlaywrightRunt
 	if loginURL == "" {
 		loginURL = "https://m.uber.com/go/home"
 	}
+	loginWaitSec := envInt("UBER_BROWSER_LOGIN_WAIT_SECONDS", 180)
+	if loginWaitSec < 30 {
+		loginWaitSec = 30
+	}
 	return &uberPlaywrightRuntime{
-		loginURL:   loginURL,
-		maxRetries: maxRetries,
-		client:     client,
+		loginURL:     loginURL,
+		loginWaitSec: loginWaitSec,
+		maxRetries:   maxRetries,
+		client:       client,
 	}, nil
 }
 
 func (r *uberPlaywrightRuntime) Bootstrap(ctx context.Context, existing *auth.BrowserSessionArtifacts) (browserRuntimeResult, error) {
 	metadata := metadataFromArtifacts(existing)
+	if persistedPlaywrightAuthReady(metadata) {
+		metadata["auth_stage"] = "ready"
+		return browserRuntimeResult{
+			Artifacts: readyPlaywrightArtifacts(metadata),
+			ExpiresAt: playwrightSessionExpiresAt(),
+		}, nil
+	}
+	if ready, res, err := r.bootstrapIfAuthenticated(ctx, metadata); ready {
+		return res, err
+	}
+
+	metadata["playwright_login_url"] = r.loginURL
+	metadata["auth_stage"] = "pending_manual_login"
+
+	deadline := time.Now().Add(r.client.loginTimeout)
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := r.client.callToolMapWithTimeout(ctx, "login", map[string]any{
+			"headless":     false,
+			"wait_seconds": r.loginWaitSec,
+		}, r.client.loginTimeout)
+		errCh <- err
+	}()
+
+	poll := authPollInterval()
+	ticker := time.NewTicker(poll)
+	defer ticker.Stop()
+
+	readyResult := func() (browserRuntimeResult, error) {
+		metadata["auth_stage"] = "ready"
+		return browserRuntimeResult{
+			Artifacts: readyPlaywrightArtifacts(metadata),
+			ExpiresAt: playwrightSessionExpiresAt(),
+		}, nil
+	}
+
+	drainLogin := func() {
+		go func() {
+			select {
+			case <-errCh:
+			case <-time.After(r.client.loginTimeout + 30*time.Second):
+			}
+		}()
+	}
+
+	for {
+		if playwrightSessionLoggedIn() {
+			drainLogin()
+			return readyResult()
+		}
+
+		select {
+		case <-ctx.Done():
+			return browserRuntimeResult{}, ctx.Err()
+		case err := <-errCh:
+			if playwrightSessionLoggedIn() {
+				return readyResult()
+			}
+			if err != nil {
+				return browserRuntimeResult{}, fmt.Errorf("uber-browser: playwright login bootstrap failed: %w", err)
+			}
+			if ready, res, resErr := r.bootstrapIfAuthenticated(ctx, metadata); ready {
+				return res, resErr
+			}
+			return browserRuntimeResult{}, errors.New("uber-browser: login finished but session is not authenticated")
+		case <-ticker.C:
+			if time.Now().After(deadline) {
+				return browserRuntimeResult{}, fmt.Errorf(
+					"uber-browser: login not completed before timeout (%s)",
+					r.client.loginTimeout,
+				)
+			}
+		}
+	}
+}
+
+func (r *uberPlaywrightRuntime) closePlaywrightBrowser(ctx context.Context) {
+	_, _ = r.client.callToolMap(ctx, "close_browser", map[string]any{})
+}
+
+func (r *uberPlaywrightRuntime) bootstrapIfAuthenticated(ctx context.Context, metadata map[string]any) (bool, browserRuntimeResult, error) {
+	if persistedPlaywrightAuthReady(metadata) {
+		metadata["auth_stage"] = "ready"
+		return true, browserRuntimeResult{
+			Artifacts: readyPlaywrightArtifacts(metadata),
+			ExpiresAt: playwrightSessionExpiresAt(),
+		}, nil
+	}
 	statusPayload, err := r.client.callToolMap(ctx, "status", map[string]any{})
 	if err == nil && isAuthenticated(statusPayload) {
 		metadata["auth_stage"] = "ready"
-		return browserRuntimeResult{
-			Artifacts: &auth.BrowserSessionArtifacts{
-				LocalStorage: map[string]string{},
-				SessionStore: map[string]string{},
-				Metadata:     metadata,
-			},
-			ExpiresAt: time.Now().UTC().Add(24 * time.Hour),
+		return true, browserRuntimeResult{
+			Artifacts: readyPlaywrightArtifacts(metadata),
+			ExpiresAt: playwrightSessionExpiresAt(),
 		}, nil
 	}
-	loginPayload, loginErr := r.client.callToolMap(ctx, "login", map[string]any{})
-	if loginErr != nil {
-		return browserRuntimeResult{}, fmt.Errorf("uber-browser: playwright login bootstrap failed: %w", loginErr)
-	}
-	if liveURL := strings.TrimSpace(stringFromAny(loginPayload["live_url"])); liveURL != "" {
-		metadata["playwright_live_url"] = liveURL
-	}
-	metadata["playwright_login_url"] = r.loginURL
-	metadata["auth_stage"] = "pending_manual_login"
-	return browserRuntimeResult{
-		Artifacts: &auth.BrowserSessionArtifacts{
-			LocalStorage: map[string]string{},
-			SessionStore: map[string]string{},
-			Metadata:     metadata,
-		},
-		ExpiresAt: time.Now().UTC().Add(24 * time.Hour),
-	}, nil
+	return false, browserRuntimeResult{}, nil
 }
 
 func (r *uberPlaywrightRuntime) ListOptions(ctx context.Context, pickupQuery, dropoffQuery string, session auth.BrowserSessionArtifacts) (browserRuntimeResult, error) {
@@ -124,7 +204,7 @@ func (r *uberPlaywrightRuntime) ListOptions(ctx context.Context, pickupQuery, dr
 			SessionStore: map[string]string{},
 			Metadata:     metadata,
 		},
-		ExpiresAt: time.Now().UTC().Add(24 * time.Hour),
+		ExpiresAt: playwrightSessionExpiresAt(),
 	}, nil
 }
 
@@ -156,7 +236,7 @@ func (r *uberPlaywrightRuntime) CreateBooking(ctx context.Context, optionID stri
 			SessionStore: map[string]string{},
 			Metadata:     metadata,
 		},
-		ExpiresAt: time.Now().UTC().Add(24 * time.Hour),
+		ExpiresAt: playwrightSessionExpiresAt(),
 	}, nil
 }
 
@@ -180,7 +260,7 @@ func (r *uberPlaywrightRuntime) GetBooking(ctx context.Context, bookingID string
 			SessionStore: map[string]string{},
 			Metadata:     metadata,
 		},
-		ExpiresAt: time.Now().UTC().Add(24 * time.Hour),
+		ExpiresAt: playwrightSessionExpiresAt(),
 	}, nil
 }
 
@@ -205,7 +285,7 @@ func (r *uberPlaywrightRuntime) CancelBooking(ctx context.Context, bookingID str
 			SessionStore: map[string]string{},
 			Metadata:     metadata,
 		},
-		ExpiresAt: time.Now().UTC().Add(24 * time.Hour),
+		ExpiresAt: playwrightSessionExpiresAt(),
 	}, nil
 }
 
@@ -221,17 +301,19 @@ func isAuthenticated(payload map[string]any) bool {
 }
 
 type playwrightMCPConfig struct {
-	Command string
-	Args    []string
-	Timeout time.Duration
-	Env     map[string]string
+	Command      string
+	Args         []string
+	Timeout      time.Duration
+	LoginTimeout time.Duration
+	Env          map[string]string
 }
 
 type playwrightMCPClient struct {
-	command string
-	args    []string
-	timeout time.Duration
-	env     map[string]string
+	command      string
+	args         []string
+	timeout      time.Duration
+	loginTimeout time.Duration
+	env          map[string]string
 
 	mu      sync.Mutex
 	client  *mcp.Client
@@ -245,13 +327,18 @@ func newPlaywrightMCPClient(cfg playwrightMCPConfig) (*playwrightMCPClient, erro
 	}
 	timeout := cfg.Timeout
 	if timeout <= 0 {
-		timeout = 45 * time.Second
+		timeout = 90 * time.Second
+	}
+	loginTimeout := cfg.LoginTimeout
+	if loginTimeout <= 0 {
+		loginTimeout = 4 * time.Minute
 	}
 	return &playwrightMCPClient{
-		command: command,
-		args:    cfg.Args,
-		timeout: timeout,
-		env:     cfg.Env,
+		command:      command,
+		args:         cfg.Args,
+		timeout:      timeout,
+		loginTimeout: loginTimeout,
+		env:          cfg.Env,
 		client: mcp.NewClient(
 			&mcp.Implementation{Name: "agentic-uber-playwright-client", Version: "1.0.0"},
 			nil,
@@ -282,14 +369,24 @@ func (c *playwrightMCPClient) ensureSession(ctx context.Context) (*mcp.ClientSes
 }
 
 func (c *playwrightMCPClient) callToolMap(ctx context.Context, name string, args map[string]any) (map[string]any, error) {
+	return c.callToolMapWithTimeout(ctx, name, args, c.timeout)
+}
+
+func (c *playwrightMCPClient) callToolMapWithTimeout(ctx context.Context, name string, args map[string]any, timeout time.Duration) (map[string]any, error) {
 	session, err := c.ensureSession(ctx)
 	if err != nil {
 		return nil, err
 	}
-	callCtx, cancel := context.WithTimeout(ctx, c.timeout)
+	if timeout <= 0 {
+		timeout = c.timeout
+	}
+	callCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	res, err := session.CallTool(callCtx, &mcp.CallToolParams{Name: name, Arguments: args})
 	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "context canceled") && name == "login" && playwrightSessionLoggedIn() {
+			return map[string]any{"authenticated": true}, nil
+		}
 		return nil, fmt.Errorf("uber-browser: playwright mcp tool %q failed: %w", name, err)
 	}
 	if res.IsError {

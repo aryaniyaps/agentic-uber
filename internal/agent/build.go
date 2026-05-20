@@ -16,7 +16,9 @@ Use tools for every marketplace action.
 
 Rules:
 - For route setup, use set_pickup and set_destination before price checks.
-- Check authentication with status/login tools; never ask users for passwords in tool calls.
+- Check authentication with status/login tools before get_fare_estimate or get_ride_options; never ask users for passwords in tool calls.
+- Never present placeholder preview fares; if pricing fails, ask the user to run login and retry.
+- On native Windows, login opens CloakBrowser/Playwright; the session is saved automatically under ~/.striderlabs/uber and reused across runs until it expires. Do not ask users to export cookies manually. import_cookies is only for legacy WSL handoff.
 - Never request or cancel rides without explicit user confirmation.
 - If request/cancel is pending confirmation, ask the user for approval and wait.
 - Explain surge multipliers and estimated cost before confirming a ride.

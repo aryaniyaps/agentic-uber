@@ -106,7 +106,13 @@ Use this when Uber OAuth sandbox scopes are blocked for API-based booking.
 
 Default browser adapter env values are listed in [`.env.example`](.env.example):
 - `UBER_BROWSER_SESSION_FILE=data/uber_browser_session.json.enc`
+<<<<<<< HEAD
 - `UBER_BROWSER_TIMEOUT_MS=45000`
+=======
+- `UBER_BROWSER_TIMEOUT_MS=90000` (non-login MCP tools)
+- `UBER_BROWSER_LOGIN_TIMEOUT_MS=240000` (must exceed login wait + browser startup)
+- `UBER_BROWSER_LOGIN_WAIT_SECONDS=180`
+>>>>>>> 7f76eba (Improve Windows browser auth and m.uber.com ride selectors for real fares.)
 - `UBER_BROWSER_LOGIN_URL=https://m.uber.com/go/home`
 - `UBER_BROWSER_MAX_RETRIES=2`
 - `UBER_BROWSER_RUNTIME=playwright-mcp`

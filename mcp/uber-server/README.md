@@ -212,6 +212,19 @@ Sessions and route data are stored in:
 - **Geolocation:** Defaults to New York City (40.7128, -74.006)
 - **User Agent:** Chrome 120 on macOS
 
+<<<<<<< HEAD
+=======
+## WSL / Windows (WSLg)
+
+Headful login on Arch-in-WSL needs **WSLg** (`echo $WAYLAND_DISPLAY` → `wayland-0`). The server auto-configures `DISPLAY`, `WAYLAND_DISPLAY`, and `XDG_RUNTIME_DIR` when `/mnt/wslg` exists.
+
+| Symptom | Fix |
+|--------|-----|
+| Blank / black browser window | Do not use `--disable-gpu` for headful WSLg (fixed in recent builds). Try `PLAYWRIGHT_MCP_WSL_GPU=wayland` or `x11`. |
+| Still broken | `PLAYWRIGHT_MCP_WSL_GPU=off` and add `gpuSupport=false` under `[wsl2]` in `%UserProfile%\.wslconfig`, then `wsl --shutdown`. |
+| No window at all | Run `wsl --update`, ensure WSLg is enabled in Windows Features. |
+
+>>>>>>> 7f76eba (Improve Windows browser auth and m.uber.com ride selectors for real fares.)
 ## Notes
 
 - **OTP/Captcha:** Uber may require phone OTP or CAPTCHA during login. Use `headless: false` to handle these manually.

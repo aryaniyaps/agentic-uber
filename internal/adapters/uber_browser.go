@@ -57,14 +57,19 @@ func NewUberBrowserAdapterFromEnv(resolver location.Resolver) (*UberBrowserAdapt
 	if err != nil {
 		return nil, err
 	}
-	timeoutMS := envInt("UBER_BROWSER_TIMEOUT_MS", 45000)
+	timeoutMS := envInt("UBER_BROWSER_TIMEOUT_MS", 90000)
 	if timeoutMS <= 0 {
-		timeoutMS = 45000
+		timeoutMS = 90000
+	}
+	loginTimeoutMS := envInt("UBER_BROWSER_LOGIN_TIMEOUT_MS", 240000)
+	if loginTimeoutMS <= 0 {
+		loginTimeoutMS = 240000
 	}
 	runtime, err := newUberBrowserRuntime(uberBrowserRuntimeConfig{
-		Provider:    envOr("UBER_BROWSER_RUNTIME", "playwright-mcp"),
-		LoginURL:    envOr("UBER_BROWSER_LOGIN_URL", "https://m.uber.com/go/home"),
-		Timeout:     time.Duration(timeoutMS) * time.Millisecond,
+		Provider:     envOr("UBER_BROWSER_RUNTIME", "playwright-mcp"),
+		LoginURL:     envOr("UBER_BROWSER_LOGIN_URL", "https://m.uber.com/go/home"),
+		Timeout:      time.Duration(timeoutMS) * time.Millisecond,
+		LoginTimeout: time.Duration(loginTimeoutMS) * time.Millisecond,
 		MaxRetries:  envInt("UBER_BROWSER_MAX_RETRIES", 2),
 		Endpoint:    envOr("BROWSER_USE_MCP_ENDPOINT", "https://api.browser-use.com/v3/mcp"),
 		APIKey:      envOr("BROWSER_USE_API_KEY", ""),
@@ -95,12 +100,18 @@ func (a *UberBrowserAdapter) BootstrapAuth(ctx context.Context) error {
 	if res.Artifacts == nil {
 		return errors.New("uber-browser: bootstrap returned empty browser session artifacts")
 	}
-	return a.sessionStore.Save(auth.BrowserSession{
+	if err := a.sessionStore.Save(auth.BrowserSession{
 		SchemaVersion: auth.BrowserSessionSchemaVersion,
 		SavedAt:       time.Now().UTC(),
 		ExpiresAt:     res.ExpiresAt,
 		Artifacts:     *res.Artifacts,
-	})
+	}); err != nil {
+		return err
+	}
+	if strings.EqualFold(stringFromAny(res.Artifacts.Metadata["auth_stage"]), "ready") {
+		a.syncPlaywrightSessionRecord()
+	}
+	return nil
 }
 
 // ResolveLocation parses coordinates or resolves address text.
@@ -175,6 +186,9 @@ func (a *UberBrowserAdapter) ListOptions(ctx context.Context, pickup, dropoff do
 	dropoffQuery := locationQuery(dropoff)
 	res, err := a.runtime.ListOptions(ctx, pickupQuery, dropoffQuery, session.Artifacts)
 	if err != nil {
+		if isUberAuthError(err) {
+			a.invalidateAuth(ctx)
+		}
 		return nil, a.wrapManualError(err)
 	}
 
@@ -182,7 +196,7 @@ func (a *UberBrowserAdapter) ListOptions(ctx context.Context, pickup, dropoff do
 		_ = a.sessionStore.Save(auth.BrowserSession{
 			SchemaVersion: auth.BrowserSessionSchemaVersion,
 			SavedAt:       time.Now().UTC(),
-			ExpiresAt:     res.ExpiresAt,
+			ExpiresAt:     playwrightSessionExpiresAt(),
 			Artifacts:     *res.Artifacts,
 		})
 	}
@@ -225,6 +239,9 @@ func (a *UberBrowserAdapter) CreateBooking(ctx context.Context, opt domain.RideO
 	}
 	res, err := a.runtime.CreateBooking(ctx, opt.ID, session.Artifacts)
 	if err != nil {
+		if isUberAuthError(err) {
+			a.invalidateAuth(ctx)
+		}
 		return domain.Booking{}, a.wrapManualError(err)
 	}
 	if res.Booking == nil {
@@ -317,14 +334,29 @@ func (a *UberBrowserAdapter) CancelBooking(ctx context.Context, id string, reaso
 	}, nil
 }
 
+const playwrightReadyMessage = "Browser session is ready. Playwright reuses saved cookies across runs until sign-in expires."
+
 // AuthStatus reports whether browser-auth completed successfully.
-func (a *UberBrowserAdapter) AuthStatus(_ context.Context) (AuthStatus, error) {
+// Uses the same sources as Login: Playwright cookie files, MCP status, then encrypted session metadata.
+func (a *UberBrowserAdapter) AuthStatus(ctx context.Context) (AuthStatus, error) {
 	status := AuthStatus{
 		Authenticated: false,
 		Marketplace:   a.PlatformID(),
 		LoginCommand:  "go run ./cmd/agentic-uber browser-auth",
-		Message:       "Run browser-auth and complete sign-in in the opened browser session.",
+		Message:       "Run the login tool to sign in with the native Playwright browser (session is saved automatically).",
 	}
+
+	if playwrightSessionLoggedIn() {
+		return a.authenticatedStatus(), nil
+	}
+
+	if rt, ok := a.runtime.(*uberPlaywrightRuntime); ok {
+		if payload, pollErr := rt.client.callToolMap(ctx, "status", map[string]any{}); pollErr == nil && isAuthenticated(payload) {
+			a.syncPlaywrightSessionRecord()
+			return a.authenticatedStatus(), nil
+		}
+	}
+
 	session, err := a.sessionStore.Load()
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -332,22 +364,48 @@ func (a *UberBrowserAdapter) AuthStatus(_ context.Context) (AuthStatus, error) {
 		}
 		return status, err
 	}
+
 	stage := strings.TrimSpace(stringFromAny(session.Artifacts.Metadata["auth_stage"]))
-	liveURL := strings.TrimSpace(stringFromAny(session.Artifacts.Metadata["browser_use_live_url"]))
+	liveURL := strings.TrimSpace(stringCoalesce(
+		stringFromAny(session.Artifacts.Metadata["browser_use_live_url"]),
+		stringFromAny(session.Artifacts.Metadata["playwright_live_url"]),
+	))
 	status.LiveURL = liveURL
-	if strings.EqualFold(stage, "ready") {
-		status.Authenticated = true
-		status.Message = "Browser session is ready for authenticated Uber actions."
-		return status, nil
+
+	if strings.EqualFold(stage, "ready") && !session.ExpiresAt.Before(time.Now().UTC()) {
+		return a.authenticatedStatus(), nil
 	}
+
 	if liveURL != "" {
-		status.Message = "Browser sign-in is pending. Complete sign-in in the live browser URL, then retry."
+		status.Message = "Browser sign-in is pending. Complete sign-in in the live browser URL, then call status again."
 	}
 	return status, nil
 }
 
-// Logout clears persisted browser session artifacts.
-func (a *UberBrowserAdapter) Logout(_ context.Context) error {
+func (a *UberBrowserAdapter) authenticatedStatus() AuthStatus {
+	a.syncPlaywrightSessionRecord()
+	return AuthStatus{
+		Authenticated: true,
+		Marketplace:   a.PlatformID(),
+		LoginCommand:  "go run ./cmd/agentic-uber browser-auth",
+		Message:       playwrightReadyMessage,
+	}
+}
+
+func (a *UberBrowserAdapter) syncPlaywrightSessionRecord() {
+	metadata := map[string]any{
+		"auth_stage":    "ready",
+		"auth_provider": "playwright-mcp",
+	}
+	_ = a.sessionStore.Save(auth.BrowserSession{
+		SchemaVersion: auth.BrowserSessionSchemaVersion,
+		SavedAt:       time.Now().UTC(),
+		ExpiresAt:     playwrightSessionExpiresAt(),
+		Artifacts:     *readyPlaywrightArtifacts(metadata),
+	})
+}
+
+func (a *UberBrowserAdapter) clearEncryptedSession() error {
 	path := a.sessionStore.Path()
 	if strings.TrimSpace(path) == "" {
 		return nil
@@ -355,6 +413,20 @@ func (a *UberBrowserAdapter) Logout(_ context.Context) error {
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("uber-browser: clear browser session: %w", err)
 	}
+	return nil
+}
+
+func (a *UberBrowserAdapter) invalidateAuth(ctx context.Context) {
+	invalidatePlaywrightSession()
+	_ = a.clearEncryptedSession()
+	if rt, ok := a.runtime.(*uberPlaywrightRuntime); ok {
+		_, _ = rt.client.callToolMap(ctx, "logout", map[string]any{})
+	}
+}
+
+// Logout clears persisted browser session artifacts.
+func (a *UberBrowserAdapter) Logout(ctx context.Context) error {
+	a.invalidateAuth(ctx)
 	return nil
 }
 
@@ -370,7 +442,10 @@ func deepLinkFromBookingID(bookingID string) string {
 
 func (a *UberBrowserAdapter) wrapManualError(err error) error {
 	if errors.Is(err, ErrManualTakeoverRequired) {
-		return fmt.Errorf("uber-browser: manual step required; run `go run ./cmd/agentic-uber browser-auth` then retry: %w", err)
+		return fmt.Errorf("uber-browser: manual step required; run the login tool or `go run ./cmd/agentic-uber browser-auth` then retry: %w", err)
+	}
+	if isUberAuthError(err) {
+		return fmt.Errorf("uber-browser: session expired or invalid; run the login tool to sign in again: %w", err)
 	}
 	return err
 }

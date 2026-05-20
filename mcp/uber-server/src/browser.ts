@@ -1,4 +1,4 @@
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { chromium, Browser, BrowserContext, Page } from "patchright";
 import { loadCookies, saveCookies } from "./session.js";
 
@@ -43,6 +43,112 @@ const STEALTH_INIT_SCRIPT = `
 
 let browserInstance: Browser | null = null;
 let contextInstance: BrowserContext | null = null;
+let cachedHeadless: boolean | null = null;
+
+/** Native Windows Node process (not WSL Linux). */
+export function isWindows(): boolean {
+  return process.platform === "win32";
+}
+
+/** True on WSL/WSL2 (common for Arch-on-Windows setups). */
+export function isWSL(): boolean {
+  if (isWindows()) return false;
+  try {
+    return readFileSync("/proc/version", "utf8").toLowerCase().includes("microsoft");
+  } catch {
+    return false;
+  }
+}
+
+/** WSLg GUI stack (Wayland/X11 forwarded to Windows). */
+export function hasWSLg(): boolean {
+  if (!isWSL()) return false;
+  if (process.env.WAYLAND_DISPLAY?.trim()) return true;
+  return existsSync("/mnt/wslg");
+}
+
+type WslGpuMode = "auto" | "off" | "wayland" | "x11";
+
+function wslGpuMode(): WslGpuMode {
+  const raw = process.env.PLAYWRIGHT_MCP_WSL_GPU?.trim().toLowerCase();
+  if (raw === "off" || raw === "wayland" || raw === "x11") return raw;
+  return "auto";
+}
+
+/** Navigation timeouts are higher on WSL where Chromium startup and DNS can be slower. */
+export function navigationTimeoutMs(): number {
+  const raw = process.env.PLAYWRIGHT_NAV_TIMEOUT_MS?.trim();
+  if (raw) {
+    const parsed = Number.parseInt(raw, 10);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return parsed;
+    }
+  }
+  return isWSL() ? 60_000 : 30_000;
+}
+
+/** Ensure WSLg display variables are set when the MCP server is spawned without them. */
+export function guiEnvironment(): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  if (!hasWSLg()) return env;
+
+  if (!env.DISPLAY?.trim()) {
+    env.DISPLAY = ":0";
+  }
+  if (!env.WAYLAND_DISPLAY?.trim()) {
+    env.WAYLAND_DISPLAY = "wayland-0";
+  }
+  const runtimeDir = "/mnt/wslg/runtime-dir";
+  if (!env.XDG_RUNTIME_DIR?.trim() && existsSync(runtimeDir)) {
+    env.XDG_RUNTIME_DIR = runtimeDir;
+  }
+  const pulse = "/mnt/wslg/PulseServer";
+  if (!env.PULSE_SERVER?.trim() && existsSync(pulse)) {
+    env.PULSE_SERVER = pulse;
+  }
+  return env;
+}
+
+function chromiumLaunchArgs(headless: boolean): string[] {
+  const args = [
+    "--no-sandbox",
+    "--disable-blink-features=AutomationControlled",
+    "--disable-dev-shm-usage",
+    "--disable-infobars",
+    "--window-size=1280,800",
+  ];
+
+  if (!isWSL()) {
+    return args;
+  }
+
+  const gpuMode = wslGpuMode();
+
+  if (headless || gpuMode === "off") {
+    // Headless on WSL: software path is stable; headful+off is for broken GPU drivers.
+    args.push("--disable-gpu", "--no-zygote");
+    return args;
+  }
+
+  if (!hasWSLg()) {
+    console.error(
+      "uber-mcp: headful login on WSL without WSLg. Install/enable WSLg (wsl --update) or set DISPLAY to an X server."
+    );
+    args.push("--disable-gpu");
+    return args;
+  }
+
+  // Headful + WSLg: do NOT disable GPU — that commonly yields blank/black windows on Windows.
+  const useWayland =
+    gpuMode === "wayland" ||
+    (gpuMode === "auto" && !!process.env.WAYLAND_DISPLAY?.trim());
+  if (useWayland) {
+    args.push("--enable-features=UseOzonePlatform", "--ozone-platform=wayland");
+  } else {
+    args.push("--ozone-platform=x11");
+  }
+  return args;
+}
 
 function cloakBrowserExecutablePath(): string | undefined {
   const configured = process.env.PLAYWRIGHT_MCP_EXECUTABLE_PATH?.trim();
@@ -63,31 +169,38 @@ function cloakBrowserExecutablePath(): string | undefined {
 }
 
 export async function getBrowserContext(headless = true): Promise<BrowserContext> {
-  if (contextInstance) return contextInstance;
+  if (contextInstance && cachedHeadless === headless) {
+    return contextInstance;
+  }
+
+  await closeBrowser();
+  cachedHeadless = headless;
+
+  const env = guiEnvironment();
+  if (!headless && isWSL()) {
+    console.error(
+      `uber-mcp: launching headful CloakBrowser (WSLg=${hasWSLg()}, DISPLAY=${env.DISPLAY ?? ""}, WAYLAND=${env.WAYLAND_DISPLAY ?? ""}, gpu=${wslGpuMode()})`
+    );
+  }
 
   browserInstance = await chromium.launch({
     headless,
     executablePath: cloakBrowserExecutablePath(),
-    args: [
-      "--no-sandbox",
-      "--disable-blink-features=AutomationControlled",
-      "--disable-dev-shm-usage",
-      "--disable-infobars",
-      "--window-size=1280,800",
-    ],
+    timeout: isWSL() ? 120_000 : 60_000,
+    args: chromiumLaunchArgs(headless),
+    env,
   });
 
   contextInstance = await browserInstance.newContext({
     userAgent:
-      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
     viewport: { width: 1280, height: 800 },
     locale: "en-US",
     timezoneId: "America/New_York",
-    geolocation: { latitude: 40.7128, longitude: -74.006 }, // New York
+    geolocation: { latitude: 40.7128, longitude: -74.006 },
     permissions: ["geolocation"],
   });
 
-  // Restore saved cookies
   const cookies = loadCookies();
   if (cookies && cookies.length > 0) {
     await contextInstance.addCookies(
@@ -121,6 +234,7 @@ export async function closeBrowser(): Promise<void> {
     await browserInstance.close();
     browserInstance = null;
   }
+  cachedHeadless = null;
 }
 
 export async function withPage<T>(
@@ -141,6 +255,6 @@ export async function withPage<T>(
 
 export async function navigateToUber(page: Page, path = "/"): Promise<void> {
   const url = `https://www.uber.com${path}`;
-  await page.goto(url, { waitUntil: "domcontentloaded", timeout: 30000 });
+  await page.goto(url, { waitUntil: "domcontentloaded", timeout: navigationTimeoutMs() });
   await page.waitForTimeout(1500);
 }

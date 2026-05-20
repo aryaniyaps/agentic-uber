@@ -6,7 +6,12 @@ import {
   ListToolsRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
 import { Page } from "patchright";
-import { withPage, saveSessionCookies } from "./browser.js";
+import {
+  withPage,
+  saveSessionCookies,
+  navigationTimeoutMs,
+  closeBrowser,
+} from "./browser.js";
 import {
   isLoggedIn,
   loadAuth,
@@ -57,6 +62,11 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
     {
       name: "logout",
       description: "Clear Uber session and stored cookies",
+      inputSchema: { type: "object", properties: {}, required: [] },
+    },
+    {
+      name: "close_browser",
+      description: "Close the headful CloakBrowser window after login completes",
       inputSchema: { type: "object", properties: {}, required: [] },
     },
     {
@@ -220,6 +230,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         );
       case "logout":
         return await handleLogout();
+      case "close_browser":
+        return await handleCloseBrowser();
       case "set_pickup":
         return await handleSetPickup(a.address as string);
       case "set_destination":
@@ -262,15 +274,25 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
 // ─── Handler implementations ───────────────────────────────────────────────────
 
+function authPollIntervalMs(): number {
+  const raw = process.env.UBER_BROWSER_AUTH_POLL_INTERVAL_MS;
+  if (!raw) return 500;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 250) return 500;
+  return Math.min(n, 5000);
+}
+
 async function handleStatus() {
   const loggedIn = isLoggedIn();
   const auth = loadAuth();
   const route = loadRoute();
 
   if (!loggedIn) {
-    return ok(
-      "Not logged in. Use the `login` tool to authenticate with your Uber account."
-    );
+    return okJSON({
+      authenticated: false,
+      message:
+        "Not logged in. Use the `login` tool to authenticate with your Uber account.",
+    });
   }
 
   const lines = [
@@ -288,83 +310,171 @@ async function handleStatus() {
     lines.push("\nNo route set. Use `set_pickup` and `set_destination` to plan a ride.");
   }
 
-  return ok(lines.join("\n"));
+  return okJSON({
+    authenticated: true,
+    identifier: auth?.identifier,
+    name: auth?.name,
+    logged_in_at: auth?.loggedInAt,
+    pickup: route?.pickup,
+    destination: route?.destination,
+    message: lines.join("\n"),
+  });
+}
+
+async function handleCloseBrowser() {
+  await closeBrowser();
+  return okJSON({ closed: true, message: "Browser closed." });
+}
+
+async function finishLoginSuccess(page: Page, already = false) {
+  const existing = loadAuth();
+  const name = (await extractDisplayName(page)) ?? existing?.name;
+  await saveSessionCookies();
+  saveAuth({
+    identifier: existing?.identifier ?? "browser-auth",
+    loggedInAt: new Date().toISOString(),
+    name,
+  });
+  const prefix = already ? "Already authenticated" : "Successfully authenticated";
+  return okJSON({
+    authenticated: true,
+    message: `${prefix}${name ? ` as ${name}` : ""}. Browser session saved.`,
+  });
+}
+
+async function waitForInteractiveLogin(
+  page: Page,
+  waitSeconds: number
+): Promise<ReturnType<typeof okJSON> | null> {
+  const pollMs = authPollIntervalMs();
+  const deadline = Date.now() + waitSeconds * 1000;
+  const ctx = page.context();
+
+  while (Date.now() < deadline) {
+    if (isLoggedIn()) {
+      return okJSON({
+        authenticated: true,
+        message: "Sign-in detected from saved session files.",
+      });
+    }
+
+    for (const p of ctx.pages()) {
+      if (await appearsLoggedIn(p)) {
+        return await finishLoginSuccess(p);
+      }
+    }
+
+    await page.waitForTimeout(pollMs);
+  }
+  return null;
 }
 
 async function handleLogin(headless: boolean, waitSeconds: number) {
-  return withPage(async (page: Page) => {
-    if (waitSeconds < 30) {
-      waitSeconds = 30;
-    }
-
-    // Fast-path: if session cookies already authenticate, keep persisted auth.
-    await page.goto("https://riders.uber.com/", {
-      waitUntil: "domcontentloaded",
-      timeout: 30000,
-    });
-    await page.waitForTimeout(1500);
-    if (await appearsLoggedIn(page)) {
-      const existing = loadAuth();
-      const name = (await extractDisplayName(page)) ?? existing?.name;
-      await saveSessionCookies();
-      saveAuth({
-        identifier: existing?.identifier ?? "browser-auth",
-        loggedInAt: new Date().toISOString(),
-        name,
-      });
-      return ok(
-        `Already authenticated${name ? ` as ${name}` : ""}. Session cookies refreshed.`
-      );
-    }
-
-    // Open Uber login and wait for interactive sign-in.
-    await page.goto("https://auth.uber.com/v2/", {
-      waitUntil: "domcontentloaded",
-      timeout: 30000,
-    });
-    const deadline = Date.now() + waitSeconds * 1000;
-    while (Date.now() < deadline) {
-      if (await appearsLoggedIn(page)) {
-        break;
+  // Always relaunch when switching to headful login (avoids reusing a headless instance).
+  if (!headless) {
+    await closeBrowser();
+  }
+  try {
+    const result = await withPage(async (page: Page) => {
+      if (waitSeconds < 30) {
+        waitSeconds = 30;
       }
-      await page.waitForTimeout(2000);
-    }
+      const navTimeout = navigationTimeoutMs();
 
-    // Verify on riders app and persist session state.
-    await page.goto("https://riders.uber.com/", {
-      waitUntil: "domcontentloaded",
-      timeout: 30000,
-    });
-    await page.waitForTimeout(1500);
-    if (!(await appearsLoggedIn(page))) {
+      // Fast-path: if session cookies already authenticate, keep persisted auth.
+      await page.goto("https://riders.uber.com/", {
+        waitUntil: "domcontentloaded",
+        timeout: navTimeout,
+      });
+      await page.waitForTimeout(1000);
+      if (await appearsLoggedIn(page)) {
+        return await finishLoginSuccess(page, true);
+      }
+
+      // Open Uber login and poll until sign-in completes.
+      await page.goto("https://auth.uber.com/v2/", {
+        waitUntil: "domcontentloaded",
+        timeout: navTimeout,
+      });
+
+      const completed = await waitForInteractiveLogin(page, waitSeconds);
+      if (completed) {
+        return completed;
+      }
+
       return err(
-        "Interactive login not completed before timeout. Re-run login with headless=false and finish sign-in in the browser window."
+        `Interactive login not completed before timeout (${waitSeconds}s). Re-run login with headless=false and finish sign-in in the browser window.`
       );
-    }
+    }, headless);
 
-    const name = await extractDisplayName(page);
-    await saveSessionCookies();
-    const existing = loadAuth();
-    saveAuth({
-      identifier: existing?.identifier ?? "browser-auth",
-      loggedInAt: new Date().toISOString(),
-      name: name ?? existing?.name,
+    return result;
+  } finally {
+    if (!headless) {
+      try {
+        await closeBrowser();
+      } catch {
+        // ignore shutdown races after successful login
+      }
+    }
+  }
+}
+
+async function hasUberSessionCookies(page: Page): Promise<boolean> {
+  try {
+    const cookies = await page.context().cookies();
+    return cookies.some((c) => {
+      const domain = (c.domain || "").toLowerCase();
+      if (!domain.includes("uber.com")) {
+        return false;
+      }
+      const name = c.name.toLowerCase();
+      if (["sid", "csid", "jwt-session", "smeta", "x-uber-session"].includes(name)) {
+        return (c.value || "").length > 0;
+      }
+      return name.includes("session") && (c.value || "").length > 8;
     });
-    return ok(
-      `Successfully authenticated${name ? ` as ${name}` : ""}. Browser session state saved.`
-    );
-  }, headless);
+  } catch {
+    return false;
+  }
+}
+
+async function pageShowsSignIn(page: Page): Promise<boolean> {
+  const signIn = await page.$('a:has-text("Sign in"), button:has-text("Sign in")');
+  if (!signIn) {
+    return false;
+  }
+  return signIn.isVisible().catch(() => false);
 }
 
 async function appearsLoggedIn(page: Page): Promise<boolean> {
-  const url = page.url();
-  if (url.includes("riders.uber.com") && !url.includes("login") && !url.includes("auth")) {
+  const url = page.url().toLowerCase();
+
+  if (url.includes("riders.uber.com") && !url.includes("login") && !url.includes("/auth")) {
     return true;
   }
-  const signInButton = await page.$('a:has-text("Sign in"), button:has-text("Sign in")');
-  if (signInButton) {
+  if (url.includes("m.uber.com") && !url.includes("login")) {
+    return true;
+  }
+  if (url.includes("uber.com/go/") && !url.includes("login")) {
+    return true;
+  }
+
+  if (await hasUberSessionCookies(page)) {
+    if (url.includes("auth.uber.com")) {
+      const emailField = await page.$(
+        'input[type="email"], input[type="tel"], input[name="email"], input[id*="phone"]'
+      );
+      if (emailField && (await emailField.isVisible().catch(() => false))) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  if (await pageShowsSignIn(page)) {
     return false;
   }
+
   const accountMarker = await page.$(
     '[data-testid="user-name"], [class*="UserName"], [class*="account"], [aria-label*="Account"]'
   );
@@ -432,6 +542,110 @@ function parseFareCents(text?: string): number {
   return Math.round(Number(match[1]) * 100);
 }
 
+function isPreviewOption(option: { option_id?: string; product?: string }): boolean {
+  const id = (option.option_id ?? "").toLowerCase();
+  const product = (option.product ?? "").toLowerCase();
+  return id.includes("preview") || product.includes("preview");
+}
+
+async function selectFirstSuggestion(page: Page) {
+  const option = page.getByRole("option").first();
+  if (await option.isVisible({ timeout: 5000 }).catch(() => false)) {
+    await option.click();
+    return;
+  }
+  await page.keyboard.press("Enter");
+}
+
+async function fillRouteOnUberWeb(page: Page, pickup: string, destination: string) {
+  const navTimeout = navigationTimeoutMs();
+  await page.goto("https://m.uber.com/go/home", {
+    waitUntil: "domcontentloaded",
+    timeout: navTimeout,
+  });
+  await page.waitForTimeout(3000);
+
+  // Live session probe: m.uber.com uses role=combobox (not riders.uber.com inputs).
+  let pickupBox = page.getByPlaceholder(/pickup location/i);
+  if ((await pickupBox.count()) === 0) {
+    pickupBox = page.getByRole("combobox").first();
+  }
+  await pickupBox.waitFor({ state: "visible", timeout: navTimeout });
+  await pickupBox.click();
+  await pickupBox.fill(pickup);
+  await page.waitForTimeout(1500);
+  await selectFirstSuggestion(page);
+  await page.waitForTimeout(1000);
+
+  let destBox = page.getByPlaceholder(/dropoff location/i);
+  if ((await destBox.count()) === 0) {
+    destBox = page.getByRole("combobox").nth(1);
+  }
+  await destBox.waitFor({ state: "visible", timeout: navTimeout });
+  await destBox.click();
+  await destBox.fill(destination);
+  await page.waitForTimeout(1500);
+  await selectFirstSuggestion(page);
+  await page.waitForTimeout(1000);
+
+  const searchBtn = page.getByRole("button", { name: /^search$/i });
+  if (await searchBtn.isVisible({ timeout: 5000 }).catch(() => false)) {
+    await searchBtn.click();
+  } else {
+    await clickFirstVisible(page, 'button:has-text("Search")');
+  }
+  await page.waitForTimeout(5000);
+}
+
+async function scrapeFareCardsFromPage(page: Page) {
+  return page.evaluate(() => {
+    const fareRe = /(?:₹|Rs\.?\s*|[$€£])\s*\d+/i;
+    const rows = Array.from(
+      document.querySelectorAll(
+        '[role="radio"], li[role="radio"], [data-testid*="product"], [class*="ProductSelector"], [class*="RideOption"], [class*="product-row"], [class*="vehicle"]'
+      )
+    );
+
+    const parsed = rows
+      .map((el) => {
+        const text = (el.textContent ?? "").replace(/\s+/g, " ").trim();
+        if (!text || text.length < 3) return null;
+        const priceMatch = text.match(fareRe);
+        const price = priceMatch?.[0] ?? "";
+        const type = text
+          .replace(price, "")
+          .replace(/Radio button selected/i, "")
+          .replace(/\d+\s*min.*/i, "")
+          .trim()
+          .split(/\d/)[0]
+          ?.trim();
+        if (!type && !price) return null;
+        return {
+          type: type || "Uber",
+          price,
+          eta: "",
+          description: text.slice(0, 120),
+        };
+      })
+      .filter(Boolean) as { type: string; price: string; eta: string; description: string }[];
+
+    if (parsed.length > 0) {
+      return parsed.slice(0, 12);
+    }
+
+    const priceEls = Array.from(document.querySelectorAll('[class*="Price"], [class*="price"]'));
+    return priceEls
+      .slice(0, 8)
+      .map((el) => ({
+        type: "Uber",
+        price: el.textContent?.trim() ?? "",
+        eta: "",
+        description: "",
+      }))
+      .filter((f) => fareRe.test(f.price));
+  });
+}
+
 async function handleGetFareEstimate(
   pickupOverride?: string,
   destinationOverride?: string,
@@ -451,133 +665,40 @@ async function handleGetFareEstimate(
       "No destination set. Use `set_destination` first or provide destination parameter."
     );
   }
+  if (!isLoggedIn()) {
+    return err(
+      "Not logged in. Use the `login` tool first — real fare estimates require an authenticated Uber session."
+    );
+  }
 
   return withPage(async (page: Page) => {
-    await page.goto("https://www.uber.com/global/en/price-estimate/", {
-      waitUntil: "domcontentloaded",
-      timeout: 30000,
-    });
+    await fillRouteOnUberWeb(page, pickup, destination);
     await page.waitForTimeout(2000);
 
-    // Enter pickup
-    const pickupInput = await page.waitForSelector(
-      'input[placeholder*="Pickup"], input[placeholder*="pickup"], input[name="pickup"], input[aria-label*="Pickup"]',
-      { timeout: 15000 }
-    );
-    await pickupInput.click();
-    await pickupInput.fill(pickup);
-    await page.waitForTimeout(1500);
-
-    // Select first suggestion
-    await clickFirstVisibleOrEnter(
-      page,
-      '[data-testid="suggestion"], [role="option"], [class*="suggestion"], li[class*="result"]',
-      pickupInput
-    );
-    await page.waitForTimeout(1000);
-
-    // Enter destination
-    const destInput = await page.waitForSelector(
-      'input[placeholder*="Dropoff"], input[placeholder*="destination"], input[name="destination"], input[aria-label*="Dropoff"]',
-      { timeout: 10000 }
-    );
-    await destInput.click();
-    await destInput.fill(destination);
-    await page.waitForTimeout(1500);
-
-    // Select first suggestion
-    await clickFirstVisibleOrEnter(
-      page,
-      '[data-testid="suggestion"], [role="option"], [class*="suggestion"], li[class*="result"]',
-      destInput
-    );
-    await page.waitForTimeout(1000);
-    if (await clickFirstVisible(page, 'button:has-text("See prices"), a:has-text("See prices")')) {
-      await page.waitForTimeout(5000);
-    }
-
-    // Wait for fare estimates to load
-    await page.waitForTimeout(3000);
-
-    // Scrape fare options
-    const fares = await page.evaluate(() => {
-      // Try multiple selector patterns for fare cards
-      const fareEls = Array.from(
-        document.querySelectorAll(
-          '[data-testid*="product"], [class*="ProductSelector"], [class*="RideOption"], [class*="fare"], [class*="product-card"]'
-        )
-      );
-
-      if (fareEls.length === 0) {
-        // Fallback: look for any price-containing rows
-        const priceEls = Array.from(document.querySelectorAll('[class*="Price"], [class*="price"]'));
-        return priceEls.slice(0, 8).map((el) => ({
-          type: "Unknown",
-          price: el.textContent?.trim() ?? "",
-          eta: "",
-          description: "",
-        }));
-      }
-
-      return fareEls.slice(0, 8).map((el) => {
-        const type =
-          el.querySelector('[class*="productName"], [class*="ProductName"], h3, h4')
-            ?.textContent?.trim() ?? "";
-        const price =
-          el.querySelector('[class*="price"], [class*="Price"], [class*="fare"]')
-            ?.textContent?.trim() ?? "";
-        const eta =
-          el.querySelector('[class*="eta"], [class*="ETA"], [class*="time"]')
-            ?.textContent?.trim() ?? "";
-        const description =
-          el.querySelector('[class*="description"], [class*="Description"], p')
-            ?.textContent?.trim() ?? "";
-
-        return { type, price, eta, description };
-      });
-    });
-
-    // Also try to get page text if no structured data
-    if (fares.length === 0 || fares.every((f: { type?: string; price?: string }) => !f.type && !f.price)) {
-      const pageText = await page.evaluate(() => {
-        const main = document.querySelector("main, [role='main'], #app");
-        return main?.textContent?.trim().slice(0, 1000) ?? "";
-      });
-      return ok(
-        JSON.stringify(
-          {
-            options: [
-              {
-                option_id: "uber-web-preview",
-                product: "Uber Web (preview)",
-                currency: "USD",
-                estimate_cents: 0,
-                fare_text: "Fare was not exposed in a parsable card; review final pricing in Uber.",
-              },
-            ],
-            summary: {
-              count: 1,
-              pricing_status: "unavailable",
-              page_url: page.url(),
-              page_text: pageText,
-            },
-          },
-          null,
-          2
-        )
+    const fares = await scrapeFareCardsFromPage(page);
+    if (fares.length === 0 || fares.every((f) => !f.type && !f.price)) {
+      return err(
+        `Could not read priced ride options from Uber (${page.url()}). Run login, then set pickup/destination and retry.`
       );
     }
 
     const options = fares
-      .map((f: { type?: string; price?: string; eta?: string; description?: string }, i: number) => ({
+      .map((f, i) => ({
         option_id: `uber-web-${i + 1}`,
-        product: f.type || f.description || "Uber Web",
+        product: f.type || f.description || "Uber",
         currency: f.price?.includes("₹") ? "INR" : "USD",
         estimate_cents: parseFareCents(f.price),
         fare_text: f.price || "",
-        eta_seconds: parseFareCents(f.eta) > 0 ? parseFareCents(f.eta) * 60 / 100 : 0,
+        eta_seconds: 0,
       }))
-      .filter((option) => option.product || option.fare_text);
+      .filter((option) => (option.product || option.fare_text) && !isPreviewOption(option))
+      .filter((option) => option.estimate_cents > 0 || (option.fare_text?.trim().length ?? 0) > 0);
+
+    if (options.length === 0) {
+      return err(
+        `Uber did not expose parseable fares for this route (${page.url()}). Try refining addresses or re-running login.`
+      );
+    }
 
     return ok(
       JSON.stringify(
@@ -637,44 +758,8 @@ async function handleRequestRide(
   }
 
   return withPage(async (page: Page) => {
-    // Navigate to riders app
-    await page.goto("https://riders.uber.com/", {
-      waitUntil: "domcontentloaded",
-      timeout: 30000,
-    });
+    await fillRouteOnUberWeb(page, pickup, destination);
     await page.waitForTimeout(2000);
-
-    // Enter pickup location
-    const pickupInput = await page.waitForSelector(
-      'input[placeholder*="Pickup"], input[placeholder*="Where are you"], input[aria-label*="pickup"]',
-      { timeout: 15000 }
-    );
-    await pickupInput.click();
-    await pickupInput.fill(pickup);
-    await page.waitForTimeout(1500);
-
-    await clickFirstVisibleOrEnter(
-      page,
-      '[data-testid="suggestion"], [role="option"], [class*="suggestion"]',
-      pickupInput
-    );
-    await page.waitForTimeout(1000);
-
-    // Enter destination
-    const destInput = await page.waitForSelector(
-      'input[placeholder*="Where to"], input[placeholder*="Dropoff"], input[aria-label*="destination"]',
-      { timeout: 10000 }
-    );
-    await destInput.click();
-    await destInput.fill(destination);
-    await page.waitForTimeout(1500);
-
-    await clickFirstVisibleOrEnter(
-      page,
-      '[data-testid="suggestion"], [role="option"], [class*="suggestion"]',
-      destInput
-    );
-    await page.waitForTimeout(3000);
 
     // Select ride type
     try {
@@ -945,6 +1030,10 @@ async function handleGetRideHistory(limit = 10, headless = true) {
 
 function ok(text: string) {
   return { content: [{ type: "text" as const, text }] };
+}
+
+function okJSON(data: Record<string, unknown>) {
+  return { content: [{ type: "text" as const, text: JSON.stringify(data) }] };
 }
 
 function err(text: string) {
