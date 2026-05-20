@@ -632,15 +632,28 @@ func decodeToolResultMap(res *mcp.CallToolResult) (map[string]any, error) {
 			return out, nil
 		}
 	}
-	return nil, errors.New("uber-browser: unable to decode browser-use response payload")
+	return map[string]any{"text": text}, nil
 }
 
 func mcpTextContent(res *mcp.CallToolResult) string {
 	var lines []string
 	for _, content := range res.Content {
-		text, ok := content.(*mcp.TextContent)
-		if ok && strings.TrimSpace(text.Text) != "" {
-			lines = append(lines, text.Text)
+		switch typed := content.(type) {
+		case *mcp.TextContent:
+			if strings.TrimSpace(typed.Text) != "" {
+				lines = append(lines, typed.Text)
+			}
+		default:
+			raw, err := json.Marshal(typed)
+			if err != nil {
+				continue
+			}
+			var wire struct {
+				Text string `json:"text"`
+			}
+			if json.Unmarshal(raw, &wire) == nil && strings.TrimSpace(wire.Text) != "" {
+				lines = append(lines, wire.Text)
+			}
 		}
 	}
 	return strings.Join(lines, "\n")
@@ -770,7 +783,7 @@ func normalizeRuntimeOptions(payload map[string]any) ([]browserRuntimeOption, er
 				opt.EstimateCents = cents
 			}
 		}
-		if strings.TrimSpace(opt.ProductName) == "" || opt.EstimateCents <= 0 {
+		if strings.TrimSpace(opt.ProductName) == "" {
 			continue
 		}
 		if strings.TrimSpace(opt.ID) == "" {
