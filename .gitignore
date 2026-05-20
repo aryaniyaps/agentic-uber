@@ -17,11 +17,14 @@ vendor/
 
 # Local debug artifacts
 .cursor/debug-*.log
-<<<<<<< HEAD
-=======
 .git.broken-backup/
 mcp/uber-server/inspect-*.png
->>>>>>> 7f76eba (Improve Windows browser auth and m.uber.com ride selectors for real fares.)
+mcp/uber-server/probe-*.png
+mcp/uber-server/probe-output/
+
+# Action logs and agent transcripts (local only)
+logs/runs/
+docs/transcripts/
 
 # Local TS MCP dependencies
 mcp/uber-server/node_modules/
