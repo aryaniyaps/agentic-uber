@@ -632,7 +632,7 @@ func decodeToolResultMap(res *mcp.CallToolResult) (map[string]any, error) {
 			return out, nil
 		}
 	}
-	return nil, errors.New("uber-browser: unable to decode browser-use response payload")
+	return map[string]any{"text": text}, nil
 }
 
 func mcpTextContent(res *mcp.CallToolResult) string {
