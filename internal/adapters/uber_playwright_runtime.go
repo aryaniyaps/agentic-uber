@@ -211,7 +211,7 @@ func (r *uberPlaywrightRuntime) ListOptions(ctx context.Context, pickupQuery, dr
 func (r *uberPlaywrightRuntime) CreateBooking(ctx context.Context, optionID string, session auth.BrowserSessionArtifacts) (browserRuntimeResult, error) {
 	metadata := metadataFromArtifacts(&session)
 	out, err := r.client.callToolMap(ctx, "request_ride", map[string]any{
-		"ride_type": optionID,
+		"option_id": optionID,
 		"confirm":   true,
 	})
 	if err != nil {

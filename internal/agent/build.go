@@ -21,8 +21,11 @@ Rules:
 - On native Windows, login opens CloakBrowser/Playwright; the session is saved automatically under ~/.striderlabs/uber and reused across runs until it expires. Do not ask users to export cookies manually. import_cookies is only for legacy WSL handoff.
 - Never request or cancel rides without explicit user confirmation.
 - If request/cancel is pending confirmation, ask the user for approval and wait.
-- Explain surge multipliers and estimated cost before confirming a ride.
+- Explain surge multipliers and estimated cost before confirming a ride. If summary.has_surge_pricing is true, warn the user before booking.
 - For active trip updates, call get_ride_status.
+- For invalid addresses, report the error clearly and ask for a corrected pickup or destination (do not retry booking with the same bad address).
+- For price comparison, call get_ride_options once and highlight cheapest_option_id and fastest_option_id from summary.
+- For cancellation, use cancel_ride preview then confirm=true after user approval.
 - Keep responses concise and action-oriented.`
 
 // Build creates the main ride assistant agent with function tools.
@@ -55,18 +58,27 @@ func compareSummary(options []rideOptionDTO) map[string]any {
 	}
 	cheapest := options[0]
 	fastest := options[0]
+	highestSurge := options[0].SurgeMultiplier
 	for _, opt := range options[1:] {
-		if opt.EstimateCents < cheapest.EstimateCents {
+		if opt.EstimateCents > 0 && (cheapest.EstimateCents == 0 || opt.EstimateCents < cheapest.EstimateCents) {
 			cheapest = opt
 		}
 		if opt.EstimatedSeconds > 0 && (fastest.EstimatedSeconds == 0 || opt.EstimatedSeconds < fastest.EstimatedSeconds) {
 			fastest = opt
 		}
+		if opt.SurgeMultiplier > highestSurge {
+			highestSurge = opt.SurgeMultiplier
+		}
+	}
+	if highestSurge <= 0 {
+		highestSurge = 1
 	}
 	return map[string]any{
-		"count":              len(options),
-		"cheapest_option_id": cheapest.OptionID,
-		"fastest_option_id":  fastest.OptionID,
+		"count":                  len(options),
+		"cheapest_option_id":     cheapest.OptionID,
+		"fastest_option_id":      fastest.OptionID,
+		"highest_surge_multiplier": highestSurge,
+		"has_surge_pricing":      highestSurge > 1.01,
 	}
 }
 

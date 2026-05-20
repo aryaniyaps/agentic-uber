@@ -13,6 +13,18 @@ import {
   closeBrowser,
 } from "./browser.js";
 import {
+  cancelActiveRide,
+  fillRouteOnUberWeb,
+  navigateToActiveTrip,
+  parseFareCents,
+  parseOptionIndex,
+  requestRideWithSurgeHandling,
+  scrapeFareCardsFromPage,
+  scrapeTripStatus,
+  selectRideProduct,
+  detectPageSurge,
+} from "./uber-web-flow.js";
+import {
   isLoggedIn,
   loadAuth,
   saveAuth,
@@ -152,6 +164,10 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
             type: "string",
             description: "Ride type to request (e.g., 'UberX', 'Comfort', 'XL', 'Black'). Defaults to UberX.",
           },
+          option_id: {
+            type: "string",
+            description: "Option id from get_ride_options (e.g. uber-web-2). Preferred over ride_type when set.",
+          },
           confirm: {
             type: "boolean",
             description: "Set true to actually confirm and place the ride request. Default false (preview only).",
@@ -251,6 +267,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       case "request_ride":
         return await handleRequestRide(
           (a.ride_type as string | undefined) ?? "UberX",
+          a.option_id as string | undefined,
           a.confirm === true,
           a.headless !== false
         );
@@ -535,115 +552,10 @@ async function clickFirstVisible(page: Page, selector: string): Promise<boolean>
   return false;
 }
 
-function parseFareCents(text?: string): number {
-  const normalized = text?.replace(/,/g, "").trim() ?? "";
-  const match = normalized.match(/(?:[$₹€£]|USD|INR|EUR|GBP)?\s*(\d+(?:\.\d{1,2})?)/i);
-  if (!match) return 0;
-  return Math.round(Number(match[1]) * 100);
-}
-
 function isPreviewOption(option: { option_id?: string; product?: string }): boolean {
   const id = (option.option_id ?? "").toLowerCase();
   const product = (option.product ?? "").toLowerCase();
   return id.includes("preview") || product.includes("preview");
-}
-
-async function selectFirstSuggestion(page: Page) {
-  const option = page.getByRole("option").first();
-  if (await option.isVisible({ timeout: 5000 }).catch(() => false)) {
-    await option.click();
-    return;
-  }
-  await page.keyboard.press("Enter");
-}
-
-async function fillRouteOnUberWeb(page: Page, pickup: string, destination: string) {
-  const navTimeout = navigationTimeoutMs();
-  await page.goto("https://m.uber.com/go/home", {
-    waitUntil: "domcontentloaded",
-    timeout: navTimeout,
-  });
-  await page.waitForTimeout(3000);
-
-  // Live session probe: m.uber.com uses role=combobox (not riders.uber.com inputs).
-  let pickupBox = page.getByPlaceholder(/pickup location/i);
-  if ((await pickupBox.count()) === 0) {
-    pickupBox = page.getByRole("combobox").first();
-  }
-  await pickupBox.waitFor({ state: "visible", timeout: navTimeout });
-  await pickupBox.click();
-  await pickupBox.fill(pickup);
-  await page.waitForTimeout(1500);
-  await selectFirstSuggestion(page);
-  await page.waitForTimeout(1000);
-
-  let destBox = page.getByPlaceholder(/dropoff location/i);
-  if ((await destBox.count()) === 0) {
-    destBox = page.getByRole("combobox").nth(1);
-  }
-  await destBox.waitFor({ state: "visible", timeout: navTimeout });
-  await destBox.click();
-  await destBox.fill(destination);
-  await page.waitForTimeout(1500);
-  await selectFirstSuggestion(page);
-  await page.waitForTimeout(1000);
-
-  const searchBtn = page.getByRole("button", { name: /^search$/i });
-  if (await searchBtn.isVisible({ timeout: 5000 }).catch(() => false)) {
-    await searchBtn.click();
-  } else {
-    await clickFirstVisible(page, 'button:has-text("Search")');
-  }
-  await page.waitForTimeout(5000);
-}
-
-async function scrapeFareCardsFromPage(page: Page) {
-  return page.evaluate(() => {
-    const fareRe = /(?:₹|Rs\.?\s*|[$€£])\s*\d+/i;
-    const rows = Array.from(
-      document.querySelectorAll(
-        '[role="radio"], li[role="radio"], [data-testid*="product"], [class*="ProductSelector"], [class*="RideOption"], [class*="product-row"], [class*="vehicle"]'
-      )
-    );
-
-    const parsed = rows
-      .map((el) => {
-        const text = (el.textContent ?? "").replace(/\s+/g, " ").trim();
-        if (!text || text.length < 3) return null;
-        const priceMatch = text.match(fareRe);
-        const price = priceMatch?.[0] ?? "";
-        const type = text
-          .replace(price, "")
-          .replace(/Radio button selected/i, "")
-          .replace(/\d+\s*min.*/i, "")
-          .trim()
-          .split(/\d/)[0]
-          ?.trim();
-        if (!type && !price) return null;
-        return {
-          type: type || "Uber",
-          price,
-          eta: "",
-          description: text.slice(0, 120),
-        };
-      })
-      .filter(Boolean) as { type: string; price: string; eta: string; description: string }[];
-
-    if (parsed.length > 0) {
-      return parsed.slice(0, 12);
-    }
-
-    const priceEls = Array.from(document.querySelectorAll('[class*="Price"], [class*="price"]'));
-    return priceEls
-      .slice(0, 8)
-      .map((el) => ({
-        type: "Uber",
-        price: el.textContent?.trim() ?? "",
-        eta: "",
-        description: "",
-      }))
-      .filter((f) => fareRe.test(f.price));
-  });
 }
 
 async function handleGetFareEstimate(
@@ -682,6 +594,8 @@ async function handleGetFareEstimate(
       );
     }
 
+    const pageSurge = await detectPageSurge(page);
+
     const options = fares
       .map((f, i) => ({
         option_id: `uber-web-${i + 1}`,
@@ -690,6 +604,10 @@ async function handleGetFareEstimate(
         estimate_cents: parseFareCents(f.price),
         fare_text: f.price || "",
         eta_seconds: 0,
+        surge_multiplier: Math.max(
+          f.surge_multiplier ?? 1,
+          pageSurge > 1 ? pageSurge : 1
+        ),
       }))
       .filter((option) => (option.product || option.fare_text) && !isPreviewOption(option))
       .filter((option) => option.estimate_cents > 0 || (option.fare_text?.trim().length ?? 0) > 0);
@@ -700,19 +618,20 @@ async function handleGetFareEstimate(
       );
     }
 
-    return ok(
-      JSON.stringify(
-        {
-          options,
-          summary: {
-            count: options.length,
-            page_url: page.url(),
-          },
-        },
-        null,
-        2
-      )
-    );
+    let highestSurge = 1;
+    for (const opt of options) {
+      if (opt.surge_multiplier > highestSurge) highestSurge = opt.surge_multiplier;
+    }
+
+    return okJSON({
+      options,
+      summary: {
+        count: options.length,
+        page_url: page.url(),
+        highest_surge_multiplier: highestSurge,
+        has_surge_pricing: highestSurge > 1.01,
+      },
+    });
   }, headless);
 }
 
@@ -728,6 +647,7 @@ async function handleGetRideOptions(
 
 async function handleRequestRide(
   rideType = "UberX",
+  optionId?: string,
   confirm = false,
   headless = true
 ) {
@@ -746,83 +666,70 @@ async function handleRequestRide(
     return err("No destination set. Use `set_destination` first.");
   }
 
+  const resolvedOptionId = optionId ?? (parseOptionIndex(rideType) !== null ? rideType : undefined);
+
   if (!confirm) {
-    return ok(
-      `**Ride Request Preview**\n\n` +
-      `Ride type: ${rideType}\n` +
-      `From: ${pickup}\n` +
-      `To: ${destination}\n\n` +
-      `Call \`request_ride\` with \`confirm: true\` to place this ride request.\n` +
-      `Note: A cancellation fee may apply if you cancel after a driver accepts.`
-    );
+    return okJSON({
+      status: "preview_only",
+      ride_type: rideType,
+      option_id: resolvedOptionId,
+      pickup,
+      destination,
+      next_step: "Call request_ride with confirm=true to place this ride request.",
+    });
   }
 
   return withPage(async (page: Page) => {
     await fillRouteOnUberWeb(page, pickup, destination);
     await page.waitForTimeout(2000);
 
-    // Select ride type
-    try {
-      const rideTypeEls = await page.$$(
-        '[data-testid*="product"], [class*="ProductSelector"], [class*="RideOption"]'
-      );
-      for (const el of rideTypeEls) {
-        const text = await el.textContent();
-        if (text?.toLowerCase().includes(rideType.toLowerCase())) {
-          await el.click();
-          await page.waitForTimeout(1000);
-          break;
-        }
-      }
-    } catch {
-      // Continue with default selection
-    }
+    await selectRideProduct(page, rideType, resolvedOptionId);
+    await page.waitForTimeout(1000);
 
-    // Get fare info before confirming
     const fareInfo = await page.evaluate(() => {
       const priceEl = document.querySelector(
         '[class*="fare"], [class*="Price"], [class*="price"], [data-testid*="price"]'
       );
       const etaEl = document.querySelector('[class*="eta"], [class*="ETA"], [class*="time"]');
       return {
-        price: priceEl?.textContent?.trim() ?? "unknown",
-        eta: etaEl?.textContent?.trim() ?? "unknown",
+        price: priceEl?.textContent?.trim() ?? "",
+        eta: etaEl?.textContent?.trim() ?? "",
       };
     });
 
-    // Click Request / Confirm button
-    const requestBtn = await page.$(
-      'button:has-text("Request"), button:has-text("Confirm"), [data-testid="request-button"], [class*="RequestButton"]'
-    );
-
-    if (!requestBtn) {
-      return ok(
-        `**Ride Request Setup**\n\n` +
-        `Ride type: ${rideType}\n` +
-        `From: ${pickup}\n` +
-        `To: ${destination}\n` +
-        `Estimated fare: ${fareInfo.price}\n` +
-        `ETA: ${fareInfo.eta}\n\n` +
-        `Could not locate the confirm button automatically. ` +
-        `Please run with headless=false to complete the request manually.\n` +
-        `URL: ${page.url()}`
-      );
+    const requestResult = await requestRideWithSurgeHandling(page);
+    if (!requestResult.clicked) {
+      return okJSON({
+        status: "manual_action_required",
+        ride_type: rideType,
+        option_id: resolvedOptionId,
+        pickup,
+        destination,
+        estimated_fare: fareInfo.price,
+        eta: fareInfo.eta,
+        surge_multiplier: requestResult.surge_multiplier,
+        page_url: page.url(),
+        message:
+          "Could not locate Request/Confirm automatically. Run headless=false to finish in the browser.",
+      });
     }
 
-    await requestBtn.click();
-    await page.waitForTimeout(4000);
-
-    const postUrl = page.url();
-    return ok(
-      `**Ride Requested!**\n\n` +
-      `Ride type: ${rideType}\n` +
-      `From: ${pickup}\n` +
-      `To: ${destination}\n` +
-      `Estimated fare: ${fareInfo.price}\n` +
-      `ETA: ${fareInfo.eta}\n\n` +
-      `Use \`get_ride_status\` to track your driver.\n` +
-      `URL: ${postUrl}`
-    );
+    const priceCents = parseFareCents(fareInfo.price);
+    return okJSON({
+      status: "requested",
+      request_id: `uber-web-${Date.now()}`,
+      ride_type: rideType,
+      option_id: resolvedOptionId,
+      pickup,
+      destination,
+      currency: fareInfo.price.includes("₹") ? "INR" : "USD",
+      price_cents: priceCents,
+      surge_multiplier: requestResult.surge_multiplier,
+      surge_dialogs_dismissed: requestResult.dismissed,
+      eta: fareInfo.eta,
+      page_url: page.url(),
+      message: "Ride request submitted. Use get_ride_status to track the trip.",
+    });
   }, headless);
 }
 
@@ -832,56 +739,28 @@ async function handleGetRideStatus(headless = true) {
   }
 
   return withPage(async (page: Page) => {
-    await page.goto("https://riders.uber.com/", {
-      waitUntil: "domcontentloaded",
-      timeout: 30000,
-    });
-    await page.waitForTimeout(3000);
+    await navigateToActiveTrip(page);
+    const trip = await scrapeTripStatus(page);
 
-    const status = await page.evaluate(() => {
-      // Look for active ride indicators
-      const activeRideEl = document.querySelector(
-        '[data-testid="active-trip"], [class*="ActiveTrip"], [class*="TripStatus"], [class*="tripStatus"]'
-      );
-
-      const driverEl = document.querySelector(
-        '[class*="DriverName"], [data-testid="driver-name"], [class*="driverInfo"]'
-      );
-
-      const etaEl = document.querySelector(
-        '[class*="eta"], [class*="ETA"], [class*="ArrivalTime"], [data-testid="eta"]'
-      );
-
-      const statusEl = document.querySelector(
-        '[class*="statusMessage"], [class*="StatusMessage"], [class*="tripPhase"], [data-testid="trip-status"]'
-      );
-
-      const vehicleEl = document.querySelector(
-        '[class*="vehicleInfo"], [class*="VehicleInfo"], [data-testid="vehicle"]'
-      );
-
-      return {
-        hasActiveRide: !!activeRideEl,
-        driver: driverEl?.textContent?.trim() ?? "",
-        eta: etaEl?.textContent?.trim() ?? "",
-        statusMessage: statusEl?.textContent?.trim() ?? "",
-        vehicle: vehicleEl?.textContent?.trim() ?? "",
-        pageSnippet: document.body.textContent?.slice(0, 500) ?? "",
-      };
-    });
-
-    if (!status.hasActiveRide && !status.driver && !status.statusMessage) {
-      return ok("No active ride found. You may not have a current trip in progress.");
+    if (!trip.has_active_ride) {
+      return okJSON({
+        status: "no_active_ride",
+        has_active_ride: false,
+        message: "No active ride found on m.uber.com.",
+        page_url: trip.page_url,
+      });
     }
 
-    const lines = ["**Current Ride Status**\n"];
-    if (status.statusMessage) lines.push(`Status: ${status.statusMessage}`);
-    if (status.driver) lines.push(`Driver: ${status.driver}`);
-    if (status.vehicle) lines.push(`Vehicle: ${status.vehicle}`);
-    if (status.eta) lines.push(`ETA: ${status.eta}`);
-    lines.push(`\nURL: ${page.url()}`);
-
-    return ok(lines.join("\n"));
+    return okJSON({
+      status: trip.status || "active",
+      has_active_ride: true,
+      driver: trip.driver,
+      vehicle: trip.vehicle,
+      eta: trip.eta,
+      currency: trip.currency,
+      price_cents: trip.price_cents,
+      page_url: trip.page_url,
+    });
   }, headless);
 }
 
@@ -891,50 +770,25 @@ async function handleCancelRide(confirm = false, headless = true) {
   }
 
   if (!confirm) {
-    return ok(
-      `**Cancel Ride**\n\n` +
-      `This will cancel your current pending or active ride request.\n` +
-      `Note: A cancellation fee may apply if a driver has already been assigned.\n\n` +
-      `Call \`cancel_ride\` with \`confirm: true\` to proceed with cancellation.`
-    );
+    return okJSON({
+      status: "preview_only",
+      next_step: "Call cancel_ride with confirm=true to proceed with cancellation.",
+      message:
+        "This will cancel your current pending or active ride. A fee may apply if a driver was assigned.",
+    });
   }
 
   return withPage(async (page: Page) => {
-    await page.goto("https://riders.uber.com/", {
-      waitUntil: "domcontentloaded",
-      timeout: 30000,
+    const result = await cancelActiveRide(page);
+    if (!result.cancelled) {
+      return err(result.message);
+    }
+    return okJSON({
+      status: "cancelled",
+      cancel_reason: "user_requested",
+      message: result.message,
+      page_url: page.url(),
     });
-    await page.waitForTimeout(3000);
-
-    // Look for cancel button
-    const cancelBtn = await page.$(
-      'button:has-text("Cancel"), [data-testid="cancel-button"], [class*="CancelButton"], [aria-label*="Cancel ride"]'
-    );
-
-    if (!cancelBtn) {
-      return err(
-        "No active ride to cancel, or the cancel button could not be located. " +
-        "Try with headless=false to check the current state."
-      );
-    }
-
-    await cancelBtn.click();
-    await page.waitForTimeout(2000);
-
-    // Handle confirmation dialog
-    const confirmCancelBtn = await page.$(
-      'button:has-text("Cancel ride"), button:has-text("Confirm cancel"), [data-testid="confirm-cancel"]'
-    );
-    if (confirmCancelBtn) {
-      await confirmCancelBtn.click();
-      await page.waitForTimeout(2000);
-    }
-
-    return ok(
-      "Ride cancellation submitted.\n\n" +
-      "Note: A cancellation fee may have been applied if a driver had been assigned. " +
-      "Check the Uber app or your email for confirmation."
-    );
   }, headless);
 }
 

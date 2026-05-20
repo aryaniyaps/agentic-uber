@@ -4,11 +4,6 @@ import path from "path";
 
 const SESSION_DIR = path.join(os.homedir(), ".striderlabs", "uber");
 const COOKIES_FILE = path.join(SESSION_DIR, "cookies.json");
-<<<<<<< HEAD
-const AUTH_FILE = path.join(SESSION_DIR, "auth.json");
-const ROUTE_FILE = path.join(SESSION_DIR, "route.json");
-
-=======
 const COOKIES_IMPORT_FILE = path.join(SESSION_DIR, "cookies.import.json");
 const AUTH_FILE = path.join(SESSION_DIR, "auth.json");
 const ROUTE_FILE = path.join(SESSION_DIR, "route.json");
@@ -24,7 +19,6 @@ export type PlaywrightCookie = {
   sameSite?: "Strict" | "Lax" | "None";
 };
 
->>>>>>> 7f76eba (Improve Windows browser auth and m.uber.com ride selectors for real fares.)
 export interface AuthInfo {
   identifier: string; // email or phone
   loggedInAt: string;
@@ -100,8 +94,6 @@ export function clearRoute(): void {
 export function getSessionDir(): string {
   return SESSION_DIR;
 }
-<<<<<<< HEAD
-=======
 
 export function cookiesImportPath(): string {
   return COOKIES_IMPORT_FILE;
@@ -184,4 +176,4 @@ export function importCookiesPayload(raw: unknown): number {
   }
   return cookies.length;
 }
->>>>>>> 7f76eba (Improve Windows browser auth and m.uber.com ride selectors for real fares.)
+

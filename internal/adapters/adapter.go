@@ -37,14 +37,11 @@ type AuthBootstrapCapable interface {
 	BootstrapAuth(context.Context) error
 }
 
-<<<<<<< HEAD
-=======
 // AuthImportCookiesCapable imports browser cookies after Windows handoff login (WSL).
 type AuthImportCookiesCapable interface {
 	ImportCookies(context.Context, string) error
 }
 
->>>>>>> 7f76eba (Improve Windows browser auth and m.uber.com ride selectors for real fares.)
 // RideHistoryCapable is an optional adapter capability for trip history.
 type RideHistoryCapable interface {
 	GetRideHistory(context.Context, int) ([]domain.RideHistoryEntry, error)
