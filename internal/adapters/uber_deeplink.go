@@ -62,7 +62,7 @@ func (a *UberDeeplinkAdapter) ListOptions(_ context.Context, pickup, dropoff dom
 }
 
 // CreateBooking returns a delegated booking with a deep link URL.
-func (a *UberDeeplinkAdapter) CreateBooking(_ context.Context, opt domain.RideOption, _ string) (domain.Booking, error) {
+func (a *UberDeeplinkAdapter) CreateBooking(_ context.Context, opt domain.RideOption, _ string, _ bool) (domain.Booking, error) {
 	link := "https://m.uber.com/ul/?action=setPickup&pickup=my_location"
 	if strings.TrimSpace(opt.Dropoff.Address) != "" {
 		link += "&dropoff[formatted_address]=" + url.QueryEscape(opt.Dropoff.Address)

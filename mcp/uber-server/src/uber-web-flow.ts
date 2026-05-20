@@ -296,30 +296,149 @@ export async function clickPrimaryRideAction(page: Page): Promise<boolean> {
   return false;
 }
 
-export async function requestRideWithSurgeHandling(
-  page: Page
-): Promise<{ clicked: boolean; surge_multiplier: number; dismissed: string[] }> {
-  let dismissed = await dismissBlockingModals(page);
-  let surge = await detectPageSurge(page);
+export async function isSurgeDialogVisible(page: Page): Promise<boolean> {
+  const dialog = page.locator('[role="dialog"]').first();
+  if (await dialog.isVisible({ timeout: 1500 }).catch(() => false)) {
+    const text = (await dialog.textContent()) ?? "";
+    if (/surge|higher|updated|increased|busy/i.test(text)) {
+      return true;
+    }
+  }
+  const banner = page
+    .locator('[class*="surge"], [class*="Surge"], [data-testid*="surge"]')
+    .first();
+  if (await banner.isVisible({ timeout: 1000 }).catch(() => false)) {
+    return true;
+  }
+  const acceptSurgeBtn = page.getByRole("button", {
+    name: /accept.*(higher|surge|fare)|request anyway|i understand/i,
+  });
+  return acceptSurgeBtn.first().isVisible({ timeout: 1000 }).catch(() => false);
+}
 
+export async function readSurgeDialogFare(page: Page): Promise<{
+  fare_text: string;
+  cents: number;
+  multiplier: number;
+  dialog_text: string;
+}> {
+  const snapshot = await page.evaluate(() => {
+    const dialog =
+      document.querySelector('[role="dialog"]') ??
+      document.querySelector('[class*="modal"], [class*="Modal"]');
+    const text = (dialog?.textContent ?? document.body.textContent ?? "")
+      .replace(/\s+/g, " ")
+      .trim();
+    const fareRe = /(?:₹|Rs\.?\s*|[$€£])\s*\d+(?:\.\d{1,2})?/gi;
+    const fares = text.match(fareRe) ?? [];
+    const lastFare = fares.length > 0 ? fares[fares.length - 1] : "";
+    return { text: text.slice(0, 800), lastFare };
+  });
+  const multiplier = parseSurgeMultiplier(snapshot.text);
+  return {
+    fare_text: snapshot.lastFare,
+    cents: parseFareCents(snapshot.lastFare),
+    multiplier,
+    dialog_text: snapshot.text,
+  };
+}
+
+export type RequestProbeResult =
+  | {
+      outcome: "fare_updated";
+      original_estimate_cents: number;
+      updated_price_cents: number;
+      updated_fare_text: string;
+      surge_multiplier: number;
+      dialog_text: string;
+    }
+  | {
+      outcome: "no_surge";
+      price_cents: number;
+      fare_text: string;
+      surge_multiplier: number;
+    }
+  | { outcome: "not_clicked" };
+
+/** Clicks Request once; if a surge dialog appears, returns updated fare without accepting it. */
+export async function probeRequestForSurgeUpdate(
+  page: Page,
+  originalEstimateCents: number,
+  fallbackFareText: string
+): Promise<RequestProbeResult> {
+  await dismissBlockingModals(page);
   if (!(await clickPrimaryRideAction(page))) {
-    return { clicked: false, surge_multiplier: surge, dismissed };
+    return { outcome: "not_clicked" };
+  }
+  await page.waitForTimeout(2000);
+
+  if (await isSurgeDialogVisible(page)) {
+    const updated = await readSurgeDialogFare(page);
+    const updatedCents =
+      updated.cents > 0 ? updated.cents : originalEstimateCents;
+    return {
+      outcome: "fare_updated",
+      original_estimate_cents: originalEstimateCents,
+      updated_price_cents: updatedCents,
+      updated_fare_text: updated.fare_text || fallbackFareText,
+      surge_multiplier: Math.max(updated.multiplier, await detectPageSurge(page)),
+      dialog_text: updated.dialog_text,
+    };
   }
 
-  await page.waitForTimeout(2000);
-  const postDismiss = await dismissBlockingModals(page);
-  dismissed = dismissed.concat(postDismiss);
-  surge = Math.max(surge, await detectPageSurge(page));
+  const postFare = await page.evaluate(() => {
+    const priceEl = document.querySelector(
+      '[class*="fare"], [class*="Price"], [class*="price"], [data-testid*="price"]'
+    );
+    return priceEl?.textContent?.trim() ?? "";
+  });
+  const cents = parseFareCents(postFare) || originalEstimateCents;
+  return {
+    outcome: "no_surge",
+    price_cents: cents,
+    fare_text: postFare || fallbackFareText,
+    surge_multiplier: await detectPageSurge(page),
+  };
+}
 
-  if (surge > 1.01 || postDismiss.length > 0) {
-    if (await clickPrimaryRideAction(page)) {
-      await page.waitForTimeout(2000);
-      dismissed = dismissed.concat(await dismissBlockingModals(page));
+/** After user re-confirms, accept surge dialogs and complete the ride request. */
+export async function acceptSurgeAndConfirmRide(page: Page): Promise<{
+  clicked: boolean;
+  surge_multiplier: number;
+  dismissed: string[];
+  fare_text: string;
+  price_cents: number;
+}> {
+  const dismissed = await dismissBlockingModals(page);
+  let surge = await detectPageSurge(page);
+
+  if (await isSurgeDialogVisible(page)) {
+    dismissed.push(...(await dismissBlockingModals(page)));
+    surge = Math.max(surge, await detectPageSurge(page));
+  } else if (!(await clickPrimaryRideAction(page))) {
+    return { clicked: false, surge_multiplier: surge, dismissed, fare_text: "", price_cents: 0 };
+  } else {
+    await page.waitForTimeout(1500);
+    if (await isSurgeDialogVisible(page)) {
+      dismissed.push(...(await dismissBlockingModals(page)));
       surge = Math.max(surge, await detectPageSurge(page));
     }
   }
 
-  return { clicked: true, surge_multiplier: surge, dismissed };
+  const fareText = await page.evaluate(() => {
+    const priceEl = document.querySelector(
+      '[class*="fare"], [class*="Price"], [class*="price"], [data-testid*="price"]'
+    );
+    return priceEl?.textContent?.trim() ?? "";
+  });
+
+  return {
+    clicked: true,
+    surge_multiplier: surge,
+    dismissed,
+    fare_text: fareText,
+    price_cents: parseFareCents(fareText),
+  };
 }
 
 export async function navigateToActiveTrip(page: Page): Promise<void> {

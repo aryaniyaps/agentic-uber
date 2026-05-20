@@ -25,7 +25,7 @@ func (f fakeBrowserRuntime) Bootstrap(context.Context, *auth.BrowserSessionArtif
 func (f fakeBrowserRuntime) ListOptions(context.Context, string, string, auth.BrowserSessionArtifacts) (browserRuntimeResult, error) {
 	return f.listResult, f.err
 }
-func (f fakeBrowserRuntime) CreateBooking(context.Context, string, auth.BrowserSessionArtifacts) (browserRuntimeResult, error) {
+func (f fakeBrowserRuntime) CreateBooking(context.Context, string, auth.BrowserSessionArtifacts, bool) (browserRuntimeResult, error) {
 	return f.bookingResult, f.err
 }
 func (f fakeBrowserRuntime) GetBooking(context.Context, string, auth.BrowserSessionArtifacts) (browserRuntimeResult, error) {
@@ -102,7 +102,7 @@ func TestUberBrowserAdapter_CreateBooking(t *testing.T) {
 		t.Fatalf("NewUberBrowserAdapter: %v", err)
 	}
 
-	booking, err := adapter.CreateBooking(context.Background(), domain.RideOption{ID: "opt_1", Currency: "USD", EstimateCents: 1700}, "")
+	booking, err := adapter.CreateBooking(context.Background(), domain.RideOption{ID: "opt_1", Currency: "USD", EstimateCents: 1700}, "", false)
 	if err != nil {
 		t.Fatalf("CreateBooking() error = %v", err)
 	}

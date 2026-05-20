@@ -144,7 +144,7 @@ func (a *UberRidersAdapter) ListOptions(ctx context.Context, pickup, dropoff dom
 }
 
 // CreateBooking creates a ride request.
-func (a *UberRidersAdapter) CreateBooking(ctx context.Context, opt domain.RideOption, _ string) (domain.Booking, error) {
+func (a *UberRidersAdapter) CreateBooking(ctx context.Context, opt domain.RideOption, _ string, _ bool) (domain.Booking, error) {
 	body := map[string]any{
 		"product_id":      opt.ID,
 		"start_latitude":  opt.Pickup.Latitude,

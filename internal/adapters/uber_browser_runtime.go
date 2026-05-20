@@ -285,7 +285,7 @@ func (r *uberBrowserRuntime) ListOptions(ctx context.Context, pickupQuery, dropo
 	return browserRuntimeResult{}, lastErr
 }
 
-func (r *uberBrowserRuntime) CreateBooking(ctx context.Context, optionID string, session auth.BrowserSessionArtifacts) (browserRuntimeResult, error) {
+func (r *uberBrowserRuntime) CreateBooking(ctx context.Context, optionID string, session auth.BrowserSessionArtifacts, _ bool) (browserRuntimeResult, error) {
 	metadata := metadataFromArtifacts(&session)
 	if stringFromMeta(metadata, "auth_stage") != "ready" {
 		return browserRuntimeResult{}, fmt.Errorf("%w: run browser-auth and finish sign-in first", ErrManualTakeoverRequired)

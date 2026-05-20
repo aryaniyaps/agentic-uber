@@ -17,8 +17,9 @@ import {
   fillRouteOnUberWeb,
   navigateToActiveTrip,
   parseFareCents,
+  acceptSurgeAndConfirmRide,
   parseOptionIndex,
-  requestRideWithSurgeHandling,
+  probeRequestForSurgeUpdate,
   scrapeFareCardsFromPage,
   scrapeTripStatus,
   selectRideProduct,
@@ -172,6 +173,11 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
             type: "boolean",
             description: "Set true to actually confirm and place the ride request. Default false (preview only).",
           },
+          accept_surge: {
+            type: "boolean",
+            description:
+              "Set true only after the user re-confirms an updated surge fare (status fare_updated). Accepts surge dialogs and completes booking.",
+          },
           headless: {
             type: "boolean",
             description: "Run browser in headless mode (default: true)",
@@ -269,6 +275,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           (a.ride_type as string | undefined) ?? "UberX",
           a.option_id as string | undefined,
           a.confirm === true,
+          a.accept_surge === true,
           a.headless !== false
         );
       case "get_ride_status":
@@ -649,6 +656,7 @@ async function handleRequestRide(
   rideType = "UberX",
   optionId?: string,
   confirm = false,
+  acceptSurge = false,
   headless = true
 ) {
   if (!isLoggedIn()) {
@@ -696,9 +704,45 @@ async function handleRequestRide(
         eta: etaEl?.textContent?.trim() ?? "",
       };
     });
+    const currency = fareInfo.price.includes("₹") ? "INR" : "USD";
+    const originalCents = parseFareCents(fareInfo.price);
 
-    const requestResult = await requestRideWithSurgeHandling(page);
-    if (!requestResult.clicked) {
+    if (acceptSurge) {
+      const accepted = await acceptSurgeAndConfirmRide(page);
+      if (!accepted.clicked) {
+        return okJSON({
+          status: "manual_action_required",
+          ride_type: rideType,
+          option_id: resolvedOptionId,
+          pickup,
+          destination,
+          page_url: page.url(),
+          message:
+            "Could not accept surge and confirm the ride. Run headless=false to finish in the browser.",
+        });
+      }
+      const priceCents = accepted.price_cents > 0 ? accepted.price_cents : originalCents;
+      return okJSON({
+        status: "requested",
+        request_id: `uber-web-${Date.now()}`,
+        ride_type: rideType,
+        option_id: resolvedOptionId,
+        pickup,
+        destination,
+        currency,
+        price_cents: priceCents,
+        original_estimate_cents: originalCents,
+        updated_price_cents: priceCents,
+        surge_multiplier: accepted.surge_multiplier,
+        surge_accepted: true,
+        eta: fareInfo.eta,
+        page_url: page.url(),
+        message: "Ride request submitted after surge re-confirmation.",
+      });
+    }
+
+    const probe = await probeRequestForSurgeUpdate(page, originalCents, fareInfo.price);
+    if (probe.outcome === "not_clicked") {
       return okJSON({
         status: "manual_action_required",
         ride_type: rideType,
@@ -707,14 +751,35 @@ async function handleRequestRide(
         destination,
         estimated_fare: fareInfo.price,
         eta: fareInfo.eta,
-        surge_multiplier: requestResult.surge_multiplier,
         page_url: page.url(),
         message:
           "Could not locate Request/Confirm automatically. Run headless=false to finish in the browser.",
       });
     }
 
-    const priceCents = parseFareCents(fareInfo.price);
+    if (probe.outcome === "fare_updated") {
+      return okJSON({
+        status: "fare_updated",
+        ride_type: rideType,
+        option_id: resolvedOptionId,
+        pickup,
+        destination,
+        currency,
+        original_estimate_cents: probe.original_estimate_cents,
+        updated_price_cents: probe.updated_price_cents,
+        updated_fare_text: probe.updated_fare_text,
+        surge_multiplier: probe.surge_multiplier,
+        dialog_text: probe.dialog_text,
+        eta: fareInfo.eta,
+        page_url: page.url(),
+        message:
+          "Fares increased due to surge. Tell the user the new price and get re-confirmation before calling request_ride with accept_surge=true.",
+        next_step:
+          "After user approves the updated fare, call request_ride with confirm=true and accept_surge=true.",
+      });
+    }
+
+    const priceCents = probe.price_cents > 0 ? probe.price_cents : originalCents;
     return okJSON({
       status: "requested",
       request_id: `uber-web-${Date.now()}`,
@@ -722,10 +787,9 @@ async function handleRequestRide(
       option_id: resolvedOptionId,
       pickup,
       destination,
-      currency: fareInfo.price.includes("₹") ? "INR" : "USD",
+      currency,
       price_cents: priceCents,
-      surge_multiplier: requestResult.surge_multiplier,
-      surge_dialogs_dismissed: requestResult.dismissed,
+      surge_multiplier: probe.surge_multiplier,
       eta: fareInfo.eta,
       page_url: page.url(),
       message: "Ride request submitted. Use get_ride_status to track the trip.",

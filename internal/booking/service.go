@@ -2,6 +2,7 @@ package booking
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"sync"
@@ -29,6 +30,7 @@ type Service struct {
 	lastByID          map[string]domain.RideOption
 	bookingBy         map[string]domain.Booking
 	lastBookingID     string
+	surgePending      map[string]SurgeFareUpdate
 }
 
 // NewService creates a booking service.
@@ -45,7 +47,8 @@ func NewService(adapter adapters.MarketplaceAdapter, logs actionlog.Store) (*Ser
 		logs:        logs,
 		lastOptions: make([]domain.RideOption, 0),
 		lastByID:    make(map[string]domain.RideOption),
-		bookingBy:   make(map[string]domain.Booking),
+		bookingBy:    make(map[string]domain.Booking),
+		surgePending: make(map[string]SurgeFareUpdate),
 	}, nil
 }
 
@@ -112,14 +115,67 @@ func (s *Service) VerifyOption(optionID string) (domain.RideOption, error) {
 	return opt, nil
 }
 
+// SurgePending returns a pending surge re-confirmation for an option, if any.
+func (s *Service) SurgePending(optionID string) (SurgeFareUpdate, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	u, ok := s.surgePending[optionID]
+	return u, ok
+}
+
+func (s *Service) setSurgePending(update SurgeFareUpdate) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.surgePending[update.OptionID] = update
+	if opt, ok := s.lastByID[update.OptionID]; ok {
+		opt.EstimateCents = update.UpdatedPriceCents
+		opt.SurgeMultiplier = update.SurgeMultiplier
+		s.lastByID[update.OptionID] = opt
+		for i := range s.lastOptions {
+			if s.lastOptions[i].ID == update.OptionID {
+				s.lastOptions[i] = opt
+				break
+			}
+		}
+	}
+}
+
+func (s *Service) clearSurgePending(optionID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.surgePending, optionID)
+}
+
 // ExecuteBooking executes a booking with the adapter.
 func (s *Service) ExecuteBooking(ctx context.Context, optionID string) (domain.Booking, error) {
+	return s.executeBooking(ctx, optionID, false)
+}
+
+// ExecuteBookingAfterSurgeConfirm completes a booking after the user approved an updated surge fare.
+func (s *Service) ExecuteBookingAfterSurgeConfirm(ctx context.Context, optionID string) (domain.Booking, error) {
+	if _, ok := s.SurgePending(optionID); !ok {
+		return domain.Booking{}, fmt.Errorf("booking: no pending surge fare update for option %q", optionID)
+	}
+	booking, err := s.executeBooking(ctx, optionID, true)
+	if err != nil {
+		return domain.Booking{}, err
+	}
+	s.clearSurgePending(optionID)
+	return booking, nil
+}
+
+func (s *Service) executeBooking(ctx context.Context, optionID string, acceptSurge bool) (domain.Booking, error) {
 	opt, err := s.VerifyOption(optionID)
 	if err != nil {
 		return domain.Booking{}, err
 	}
-	booking, err := s.adapter.CreateBooking(ctx, opt, uuid.NewString())
+	booking, err := s.adapter.CreateBooking(ctx, opt, uuid.NewString(), acceptSurge)
 	if err != nil {
+		var surge *domain.SurgeReconfirmationRequired
+		if errors.As(err, &surge) {
+			s.setSurgePending(surge.Update)
+			return domain.Booking{}, surge
+		}
 		return domain.Booking{}, err
 	}
 

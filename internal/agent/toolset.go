@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -81,21 +82,26 @@ type rideOptionsResult struct {
 }
 
 type requestRideArgs struct {
-	RideType string `json:"ride_type,omitempty" jsonschema:"Ride type like UberX, Comfort, XL."`
-	Confirm  bool   `json:"confirm,omitempty" jsonschema:"Set true to place the ride request."`
-	Headless *bool  `json:"headless,omitempty" jsonschema:"Ignored by ADK tools, kept for MCP parity."`
+	RideType    string `json:"ride_type,omitempty" jsonschema:"Ride type like UberX, Comfort, XL."`
+	Confirm     bool   `json:"confirm,omitempty" jsonschema:"Set true to place the ride request."`
+	AcceptSurge bool   `json:"accept_surge,omitempty" jsonschema:"Set true after the user re-confirms an updated surge fare."`
+	Headless    *bool  `json:"headless,omitempty" jsonschema:"Ignored by ADK tools, kept for MCP parity."`
 }
 
 type requestRideResult struct {
-	Status         string        `json:"status"`
-	RequestID      string        `json:"request_id,omitempty"`
-	Provider       string        `json:"provider,omitempty"`
-	DeepLink       string        `json:"deep_link_url,omitempty"`
-	ActionLog      string        `json:"action_log_path,omitempty"`
-	SelectedRide   rideOptionDTO `json:"selected_ride,omitempty"`
-	Preview        bool          `json:"preview"`
-	NextStep       string        `json:"next_step,omitempty"`
-	Authentication string        `json:"authentication,omitempty"`
+	Status                string        `json:"status"`
+	RequestID             string        `json:"request_id,omitempty"`
+	Provider              string        `json:"provider,omitempty"`
+	DeepLink              string        `json:"deep_link_url,omitempty"`
+	ActionLog             string        `json:"action_log_path,omitempty"`
+	SelectedRide          rideOptionDTO `json:"selected_ride,omitempty"`
+	OriginalEstimateCents int           `json:"original_estimate_cents,omitempty"`
+	UpdatedEstimateCents  int           `json:"updated_estimate_cents,omitempty"`
+	UpdatedFareText       string        `json:"updated_fare_text,omitempty"`
+	SurgeMultiplier       float64       `json:"surge_multiplier,omitempty"`
+	Preview               bool          `json:"preview"`
+	NextStep              string        `json:"next_step,omitempty"`
+	Authentication        string        `json:"authentication,omitempty"`
 }
 
 type getRideStatusArgs struct {
@@ -310,18 +316,44 @@ func NewTools(svc *booking.Service) ([]adktool.Tool, error) {
 				NextStep:     "Call request_ride with confirm=true to place this request.",
 			}, nil
 		}
+		pending, hasSurgePending := svc.SurgePending(opt.ID)
+
 		if conf := ctx.ToolConfirmation(); conf == nil {
 			_ = svc.LogPhase(context.Background(), "requested", "request_ride", map[string]any{"option_id": opt.ID})
-			if err := ctx.RequestConfirmation(
-				confirmationHint(fmt.Sprintf("Request %s for %s %d cents (surge %.2fx)", opt.ProductName, opt.Currency, opt.EstimateCents, opt.SurgeMultiplier), nil),
-				map[string]any{
+			var hint string
+			var payload map[string]any
+			if hasSurgePending || args.AcceptSurge {
+				hint = confirmationHint(fmt.Sprintf(
+					"Surge updated fare: request %s for %s %d cents (was %d cents, surge %.2fx)",
+					opt.ProductName,
+					pending.Currency,
+					pending.UpdatedPriceCents,
+					pending.OriginalEstimateCents,
+					pending.SurgeMultiplier,
+				), nil)
+				payload = map[string]any{
+					"option_id":               opt.ID,
+					"product":                 opt.ProductName,
+					"currency":                pending.Currency,
+					"original_estimate_cents": pending.OriginalEstimateCents,
+					"updated_estimate_cents":  pending.UpdatedPriceCents,
+					"surge_multiplier":        pending.SurgeMultiplier,
+					"surge_reconfirmation":    true,
+				}
+			} else {
+				hint = confirmationHint(fmt.Sprintf(
+					"Request %s for %s %d cents (surge %.2fx)",
+					opt.ProductName, opt.Currency, opt.EstimateCents, opt.SurgeMultiplier,
+				), nil)
+				payload = map[string]any{
 					"option_id":        opt.ID,
 					"product":          opt.ProductName,
 					"currency":         opt.Currency,
 					"estimate_cents":   opt.EstimateCents,
 					"surge_multiplier": opt.SurgeMultiplier,
-				},
-			); err != nil {
+				}
+			}
+			if err := ctx.RequestConfirmation(hint, payload); err != nil {
 				return requestRideResult{}, err
 			}
 			ctx.Actions().SkipSummarization = true
@@ -339,9 +371,31 @@ func NewTools(svc *booking.Service) ([]adktool.Tool, error) {
 			}, nil
 		}
 
-		booked, err := svc.ExecuteBooking(context.Background(), opt.ID)
-		if err != nil {
-			return requestRideResult{}, err
+		var booked domain.Booking
+		var bookErr error
+		if hasSurgePending || args.AcceptSurge {
+			booked, bookErr = svc.ExecuteBookingAfterSurgeConfirm(context.Background(), opt.ID)
+		} else {
+			booked, bookErr = svc.ExecuteBooking(context.Background(), opt.ID)
+		}
+		if bookErr != nil {
+			var surge *domain.SurgeReconfirmationRequired
+			if errors.As(bookErr, &surge) {
+				updated := toOptionDTO(opt)
+				updated.EstimateCents = surge.Update.UpdatedPriceCents
+				updated.SurgeMultiplier = surge.Update.SurgeMultiplier
+				return requestRideResult{
+					Status:                "fare_updated",
+					SelectedRide:          updated,
+					OriginalEstimateCents: surge.Update.OriginalEstimateCents,
+					UpdatedEstimateCents:  surge.Update.UpdatedPriceCents,
+					UpdatedFareText:       surge.Update.FareText,
+					SurgeMultiplier:       surge.Update.SurgeMultiplier,
+					Preview:               false,
+					NextStep: "Tell the user the fare increased, show the new price, and after they agree call request_ride with confirm=true and accept_surge=true.",
+				}, nil
+			}
+			return requestRideResult{}, bookErr
 		}
 		_ = svc.LogPhase(context.Background(), "executed", "request_ride", map[string]any{"request_id": booked.ID, "option_id": opt.ID})
 		return requestRideResult{

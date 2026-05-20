@@ -208,16 +208,20 @@ func (r *uberPlaywrightRuntime) ListOptions(ctx context.Context, pickupQuery, dr
 	}, nil
 }
 
-func (r *uberPlaywrightRuntime) CreateBooking(ctx context.Context, optionID string, session auth.BrowserSessionArtifacts) (browserRuntimeResult, error) {
+func (r *uberPlaywrightRuntime) CreateBooking(ctx context.Context, optionID string, session auth.BrowserSessionArtifacts, acceptSurge bool) (browserRuntimeResult, error) {
 	metadata := metadataFromArtifacts(&session)
 	out, err := r.client.callToolMap(ctx, "request_ride", map[string]any{
-		"option_id": optionID,
-		"confirm":   true,
+		"option_id":    optionID,
+		"confirm":      true,
+		"accept_surge": acceptSurge,
 	})
 	if err != nil {
 		return browserRuntimeResult{}, err
 	}
 	result := extractOutputMap(out)
+	if strings.EqualFold(stringFromAny(result["status"]), "fare_updated") {
+		return browserRuntimeResult{}, surgeReconfirmationFromMap(optionID, result)
+	}
 	bookingID := stringCoalesce(
 		stringFromAny(result["request_id"]),
 		stringFromAny(result["booking_id"]),

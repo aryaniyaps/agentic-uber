@@ -28,7 +28,7 @@ type UberBrowserAdapter struct {
 type browserRuntimeClient interface {
 	Bootstrap(context.Context, *auth.BrowserSessionArtifacts) (browserRuntimeResult, error)
 	ListOptions(context.Context, string, string, auth.BrowserSessionArtifacts) (browserRuntimeResult, error)
-	CreateBooking(context.Context, string, auth.BrowserSessionArtifacts) (browserRuntimeResult, error)
+	CreateBooking(context.Context, string, auth.BrowserSessionArtifacts, bool) (browserRuntimeResult, error)
 	GetBooking(context.Context, string, auth.BrowserSessionArtifacts) (browserRuntimeResult, error)
 	CancelBooking(context.Context, string, string, auth.BrowserSessionArtifacts) (browserRuntimeResult, error)
 }
@@ -232,12 +232,12 @@ func (a *UberBrowserAdapter) ListOptions(ctx context.Context, pickup, dropoff do
 }
 
 // CreateBooking creates a booking by selecting an option in browser automation.
-func (a *UberBrowserAdapter) CreateBooking(ctx context.Context, opt domain.RideOption, _ string) (domain.Booking, error) {
+func (a *UberBrowserAdapter) CreateBooking(ctx context.Context, opt domain.RideOption, _ string, acceptSurge bool) (domain.Booking, error) {
 	session, err := a.sessionStore.Load()
 	if err != nil {
 		return domain.Booking{}, fmt.Errorf("uber-browser: unable to load session (run `go run ./cmd/agentic-uber browser-auth`): %w", err)
 	}
-	res, err := a.runtime.CreateBooking(ctx, opt.ID, session.Artifacts)
+	res, err := a.runtime.CreateBooking(ctx, opt.ID, session.Artifacts, acceptSurge)
 	if err != nil {
 		if isUberAuthError(err) {
 			a.invalidateAuth(ctx)

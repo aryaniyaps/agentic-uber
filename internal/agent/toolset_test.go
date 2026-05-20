@@ -23,7 +23,7 @@ func (a toolsetTestAdapter) ListOptions(_ context.Context, _, _ domain.Location,
 	return nil, nil
 }
 
-func (a toolsetTestAdapter) CreateBooking(_ context.Context, _ domain.RideOption, _ string) (domain.Booking, error) {
+func (a toolsetTestAdapter) CreateBooking(_ context.Context, _ domain.RideOption, _ string, _ bool) (domain.Booking, error) {
 	return domain.Booking{}, nil
 }
 

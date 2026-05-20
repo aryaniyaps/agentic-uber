@@ -22,7 +22,7 @@ func (f fakeAdapter) ListOptions(_ context.Context, _, _ domain.Location, _ *tim
 	return f.options, nil
 }
 
-func (f fakeAdapter) CreateBooking(_ context.Context, opt domain.RideOption, _ string) (domain.Booking, error) {
+func (f fakeAdapter) CreateBooking(_ context.Context, opt domain.RideOption, _ string, _ bool) (domain.Booking, error) {
 	return domain.Booking{ID: "req-1", OptionID: opt.ID, Status: "processing"}, nil
 }
 
