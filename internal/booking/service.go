@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -77,6 +78,10 @@ func (s *Service) DiscoverOptions(ctx context.Context, pickup, dropoff domain.Lo
 		"dropoff_latitude": dropoff.Latitude,
 	})
 	// #endregion
+	_ = s.LogPhase(ctx, "requested", "discover_options", map[string]any{
+		"pickup":      pickup.Address,
+		"destination": dropoff.Address,
+	})
 	opts, err := s.adapter.ListOptions(ctx, pickup, dropoff, when)
 	if err != nil {
 		// #region agent log
@@ -84,6 +89,7 @@ func (s *Service) DiscoverOptions(ctx context.Context, pickup, dropoff domain.Lo
 			"error": err.Error(),
 		})
 		// #endregion
+		_ = s.LogPhase(ctx, "failed", "discover_options", map[string]any{"error": err.Error()})
 		return nil, err
 	}
 	// #region agent log
@@ -101,6 +107,9 @@ func (s *Service) DiscoverOptions(ctx context.Context, pickup, dropoff domain.Lo
 	for _, opt := range opts {
 		s.lastByID[opt.ID] = opt
 	}
+	_ = s.LogPhase(ctx, "executed", "discover_options", map[string]any{
+		"options_count": len(opts),
+	})
 	return opts, nil
 }
 
@@ -169,13 +178,25 @@ func (s *Service) executeBooking(ctx context.Context, optionID string, acceptSur
 	if err != nil {
 		return domain.Booking{}, err
 	}
+	_ = s.LogPhase(ctx, "requested", "create_booking", map[string]any{
+		"option_id":    opt.ID,
+		"product":      opt.ProductName,
+		"accept_surge": acceptSurge,
+	})
 	booking, err := s.adapter.CreateBooking(ctx, opt, uuid.NewString(), acceptSurge)
 	if err != nil {
 		var surge *domain.SurgeReconfirmationRequired
 		if errors.As(err, &surge) {
 			s.setSurgePending(surge.Update)
+			_ = s.LogPhase(ctx, "fare_updated", "create_booking", map[string]any{
+				"option_id":               surge.Update.OptionID,
+				"original_estimate_cents": surge.Update.OriginalEstimateCents,
+				"updated_price_cents":     surge.Update.UpdatedPriceCents,
+				"surge_multiplier":        surge.Update.SurgeMultiplier,
+			})
 			return domain.Booking{}, surge
 		}
+		_ = s.LogPhase(ctx, "failed", "create_booking", map[string]any{"error": err.Error()})
 		return domain.Booking{}, err
 	}
 
@@ -183,6 +204,11 @@ func (s *Service) executeBooking(ctx context.Context, optionID string, acceptSur
 	s.bookingBy[booking.ID] = booking
 	s.lastBookingID = booking.ID
 	s.mu.Unlock()
+	_ = s.LogPhase(ctx, "executed", "create_booking", map[string]any{
+		"booking_id": booking.ID,
+		"status":     booking.Status,
+		"option_id":  booking.OptionID,
+	})
 	return booking, nil
 }
 
@@ -196,14 +222,23 @@ func (s *Service) ExecuteCancel(ctx context.Context, bookingID, reason string) (
 			return domain.Booking{}, fmt.Errorf("booking: no active booking found; request a ride first")
 		}
 	}
+	_ = s.LogPhase(ctx, "requested", "cancel_booking", map[string]any{
+		"booking_id": bookingID,
+		"reason":     reason,
+	})
 	booking, err := s.adapter.CancelBooking(ctx, bookingID, reason)
 	if err != nil {
+		_ = s.LogPhase(ctx, "failed", "cancel_booking", map[string]any{"error": err.Error()})
 		return domain.Booking{}, err
 	}
 	s.mu.Lock()
 	s.bookingBy[bookingID] = booking
 	s.lastBookingID = bookingID
 	s.mu.Unlock()
+	_ = s.LogPhase(ctx, "executed", "cancel_booking", map[string]any{
+		"booking_id": booking.ID,
+		"status":     booking.Status,
+	})
 	return booking, nil
 }
 
@@ -222,12 +257,21 @@ func (s *Service) GetTripStatus(ctx context.Context, bookingID string) (domain.B
 
 // LogPhase appends one action log phase event.
 func (s *Service) LogPhase(ctx context.Context, phase, action string, details map[string]any) error {
-	return s.logs.Append(ctx, domain.ActionEntry{
+	entry := domain.ActionEntry{
 		RunID:   s.runID,
 		Phase:   phase,
 		Action:  action,
 		Details: details,
-	})
+	}
+	if details != nil {
+		if sid, ok := details["session_id"].(string); ok && strings.TrimSpace(sid) != "" {
+			entry.SessionID = sid
+		}
+		if iid, ok := details["invocation_id"].(string); ok && strings.TrimSpace(iid) != "" {
+			entry.InvocationID = iid
+		}
+	}
+	return s.logs.Append(ctx, entry)
 }
 
 // GetActionLog returns all recorded action entries.

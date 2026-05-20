@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"regexp"
 	"strings"
 	"sync"
@@ -79,6 +80,9 @@ func newUberBrowserRuntime(cfg uberBrowserRuntimeConfig) (browserRuntimeClient, 
 	}
 	if provider != "browser-use-cloud" && provider != "browser-use" {
 		return nil, fmt.Errorf("uber-browser: unsupported runtime %q (want playwright-mcp or browser-use-cloud)", provider)
+	}
+	if strings.TrimSpace(os.Getenv("AGENTIC_UBER_ALLOW_BROWSER_USE")) != "true" {
+		return nil, errors.New("uber-browser: browser-use-cloud is disabled for real fare/booking flows; set UBER_BROWSER_RUNTIME=playwright-mcp (or AGENTIC_UBER_ALLOW_BROWSER_USE=true to override)")
 	}
 	loginURL := strings.TrimSpace(cfg.LoginURL)
 	if loginURL == "" {
@@ -762,10 +766,10 @@ func normalizeRuntimeOptions(payload map[string]any) ([]browserRuntimeOption, er
 	}
 	list, ok := rawOptions.([]any)
 	if !ok || len(list) == 0 {
-		return nil, errors.New("uber-browser: no ride options returned from browser-use")
+		return nil, fmt.Errorf("%w: MCP returned no ride options", ErrMockRideData)
 	}
 	out := make([]browserRuntimeOption, 0, len(list))
-	for idx, item := range list {
+	for _, item := range list {
 		itemMap, ok := item.(map[string]any)
 		if !ok {
 			continue
@@ -787,16 +791,16 @@ func normalizeRuntimeOptions(payload map[string]any) ([]browserRuntimeOption, er
 		if strings.TrimSpace(opt.ProductName) == "" {
 			continue
 		}
-		if isPreviewRideOption(opt.ID, opt.ProductName) {
+		if isPreviewRideOption(opt.ID, opt.ProductName) || IsMockOptionID(opt.ID) || isDelegatedProduct(opt.ProductName) {
 			continue
 		}
 		if strings.TrimSpace(opt.ID) == "" {
-			opt.ID = fmt.Sprintf("bu_opt_%d_%d", idx, time.Now().Unix())
+			continue
 		}
 		out = append(out, opt)
 	}
 	if len(out) == 0 {
-		return nil, errors.New("uber-browser: browser-use returned options but none had valid product/price")
+		return nil, fmt.Errorf("%w: no priced options after filtering placeholders", ErrMockRideData)
 	}
 	return out, nil
 }

@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	adkagent "google.golang.org/adk/agent"
 	"google.golang.org/adk/agent/llmagent"
@@ -14,20 +15,18 @@ import (
 const rideAgentInstruction = `You are Agentic Uber, a careful ride-booking assistant.
 Use tools for every marketplace action.
 
+Booking flow:
+1. set_pickup and set_destination (use the address field).
+2. get_ride_options — show prices; note the chosen option's estimate_cents as the final price.
+3. Tell the user clearly: "Final price: $X.XX for [product]" BEFORE calling request_ride.
+4. request_ride(option_id) — ADK asks for confirmation (text box: type yes/no). Only say the ride is booked if status is "booked" (verified on m.uber.com). If status is manual_action_required, tell the user to finish in the Uber browser window.
+
 Rules:
-- For route setup, use set_pickup and set_destination before price checks.
-- Check authentication with status/login tools before get_fare_estimate or get_ride_options; never ask users for passwords in tool calls.
-- Never present placeholder preview fares; if pricing fails, ask the user to run login and retry.
-- On native Windows, login opens CloakBrowser/Playwright; the session is saved automatically under ~/.striderlabs/uber and reused across runs until it expires. Do not ask users to export cookies manually. import_cookies is only for legacy WSL handoff.
-- Never request or cancel rides without explicit user confirmation.
-- If request/cancel is pending confirmation, ask the user for approval and wait.
-- Explain surge multipliers and estimated cost before confirming a ride. If summary.has_surge_pricing is true, warn the user before booking.
-- If request_ride returns status fare_updated, tell the user the fare changed, show original vs updated price and surge multiplier, and do NOT book until they agree. Then call request_ride with confirm=true and accept_surge=true (this triggers a second confirmation for the updated fare).
-- For active trip updates, call get_ride_status.
-- For invalid addresses, report the error clearly and ask for a corrected pickup or destination (do not retry booking with the same bad address).
-- For price comparison, call get_ride_options once and highlight cheapest_option_id and fastest_option_id from summary.
-- For cancellation, use cancel_ride preview then confirm=true after user approval.
-- Keep responses concise and action-oriented.`
+- Check authentication with status/login before get_ride_options.
+- Real m.uber.com fares only (MARKETPLACE=uber-browser).
+- After get_ride_options, call request_ride when the user chose a product or asked for cheapest.
+- If request_ride returns fare_updated, tell the user the new final price, then call request_ride again with accept_surge=true.
+- Keep responses concise.`
 
 // Build creates the main ride assistant agent with function tools.
 func Build(ctx context.Context, svc *booking.Service) (adkagent.Agent, error) {
@@ -75,14 +74,30 @@ func compareSummary(options []rideOptionDTO) map[string]any {
 		highestSurge = 1
 	}
 	return map[string]any{
-		"count":                  len(options),
-		"cheapest_option_id":     cheapest.OptionID,
-		"fastest_option_id":      fastest.OptionID,
+		"count":                    len(options),
+		"cheapest_option_id":       cheapest.OptionID,
+		"fastest_option_id":        fastest.OptionID,
 		"highest_surge_multiplier": highestSurge,
-		"has_surge_pricing":      highestSurge > 1.01,
+		"has_surge_pricing":        highestSurge > 1.01,
 	}
 }
 
-func confirmationHint(action string, details map[string]any) string {
-	return fmt.Sprintf("%s. Please confirm to continue.", action)
+func formatMoney(cents int, currency string) string {
+	if cents <= 0 {
+		return "estimated fare unavailable"
+	}
+	cur := strings.TrimSpace(currency)
+	if cur == "" {
+		cur = "USD"
+	}
+	switch cur {
+	case "INR":
+		return fmt.Sprintf("₹%.2f", float64(cents)/100)
+	case "EUR":
+		return fmt.Sprintf("€%.2f", float64(cents)/100)
+	case "GBP":
+		return fmt.Sprintf("£%.2f", float64(cents)/100)
+	default:
+		return fmt.Sprintf("$%.2f", float64(cents)/100)
+	}
 }

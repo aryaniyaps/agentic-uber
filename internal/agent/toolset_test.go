@@ -20,7 +20,10 @@ func (a toolsetTestAdapter) ResolveLocation(ctx context.Context, query string) (
 }
 
 func (a toolsetTestAdapter) ListOptions(_ context.Context, _, _ domain.Location, _ *time.Time) ([]domain.RideOption, error) {
-	return nil, nil
+	return []domain.RideOption{
+		{ID: "uber-web-1", ProductName: "UberX", EstimateCents: 4000},
+		{ID: "uber-web-4", ProductName: "Uber Shared", EstimateCents: 3000},
+	}, nil
 }
 
 func (a toolsetTestAdapter) CreateBooking(_ context.Context, _ domain.RideOption, _ string, _ bool) (domain.Booking, error) {
@@ -60,6 +63,35 @@ func TestResolveAndRequireCoordinatesSuccess(t *testing.T) {
 	_, err = resolveAndRequireCoordinates(context.Background(), svc, "market st")
 	if err != nil {
 		t.Fatalf("resolveAndRequireCoordinates() error = %v", err)
+	}
+}
+
+func TestSelectOptionForRequestByOptionID(t *testing.T) {
+	svc, err := booking.NewService(toolsetTestAdapter{
+		resolve: func(_ context.Context, _ string) (domain.Location, error) {
+			return domain.Location{Address: "A", Latitude: 1, Longitude: 2}, nil
+		},
+	}, toolsetTestLogStore{})
+	if err != nil {
+		t.Fatalf("NewService() error = %v", err)
+	}
+	svc.SetRoutePickup("pickup")
+	svc.SetRouteDropoff("dropoff")
+	_, err = svc.DiscoverOptions(context.Background(),
+		domain.Location{Address: "pickup", Latitude: 1, Longitude: 2},
+		domain.Location{Address: "dropoff", Latitude: 3, Longitude: 4},
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("DiscoverOptions() error = %v", err)
+	}
+
+	opt, err := selectOptionForRequest(svc, "uber-web-4", "")
+	if err != nil {
+		t.Fatalf("selectOptionForRequest() error = %v", err)
+	}
+	if opt.ID != "uber-web-4" || opt.ProductName != "Uber Shared" {
+		t.Fatalf("selectOptionForRequest() = %+v, want uber-web-4 Shared", opt)
 	}
 }
 

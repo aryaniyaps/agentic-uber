@@ -36,12 +36,15 @@ type Booking struct {
 }
 
 // ActionEntry is one JSONL line in the run action log.
+// Phases: requested, verified, executed, failed, denied, fare_updated.
 type ActionEntry struct {
-	RunID     string         `json:"run_id"`
-	Timestamp time.Time      `json:"timestamp"`
-	Phase     string         `json:"phase"`
-	Action    string         `json:"action"`
-	Details   map[string]any `json:"details,omitempty"`
+	RunID        string         `json:"run_id"`
+	SessionID    string         `json:"session_id,omitempty"`
+	InvocationID string         `json:"invocation_id,omitempty"`
+	Timestamp    time.Time      `json:"timestamp"`
+	Phase        string         `json:"phase"`
+	Action       string         `json:"action"`
+	Details      map[string]any `json:"details,omitempty"`
 }
 
 // RideHistoryEntry represents one historical ride.

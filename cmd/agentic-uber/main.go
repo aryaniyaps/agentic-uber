@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -21,7 +20,9 @@ import (
 	agentapp "github.com/aryaniyaps/agentic-uber/internal/agent"
 	"github.com/aryaniyaps/agentic-uber/internal/auth"
 	"github.com/aryaniyaps/agentic-uber/internal/booking"
+	"github.com/aryaniyaps/agentic-uber/internal/domain"
 	"github.com/aryaniyaps/agentic-uber/internal/platform"
+	"github.com/aryaniyaps/agentic-uber/internal/sessionwrap"
 )
 
 func main() {
@@ -48,6 +49,11 @@ func main() {
 				log.Fatal(err)
 			}
 			return
+		case "browser-cancel":
+			if err := runBrowserCancel(ctx); err != nil {
+				log.Fatal(err)
+			}
+			return
 		}
 	}
 
@@ -62,7 +68,7 @@ func main() {
 
 	cfg := &launcher.Config{
 		AgentLoader:    agentapp.NewSingleLoader(a),
-		SessionService: session.InMemoryService(),
+		SessionService: sessionwrap.NewConfirmNormalizingService(session.InMemoryService()),
 	}
 	var callbackServer *auth.CallbackServer
 	if shouldStartCallbackServer(args) {
@@ -90,12 +96,25 @@ func newBookingService() (*booking.Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	logPath := filepath.Join("logs", "runs", time.Now().UTC().Format("20060102T150405Z")+".jsonl")
+	logPath, err := booking.ResolveActionLogPath()
+	if err != nil {
+		return nil, err
+	}
 	logStore, err := actionlog.NewJSONLStore(logPath)
 	if err != nil {
 		return nil, err
 	}
-	return booking.NewService(adapter, logStore)
+	svc, err := booking.NewService(adapter, logStore)
+	if err != nil {
+		return nil, err
+	}
+	log.Printf("action log: %s (run_id=%s)", logPath, svc.RunID())
+	if err := platform.AssertRealUberWebMarketplace(); err != nil {
+		log.Printf("warning: %v", err)
+	} else {
+		log.Printf("ride tools: real m.uber.com scraping via %s", svc.PlatformID())
+	}
+	return svc, nil
 }
 
 func runAuth(ctx context.Context) error {
@@ -251,6 +270,36 @@ func runDoctor(ctx context.Context) error {
 	_ = ctx
 	return nil
 }
+
+func runBrowserCancel(ctx context.Context) error {
+	adapter, err := adapters.NewUberBrowserAdapterFromEnv(nil)
+	if err != nil {
+		return err
+	}
+	svc, err := booking.NewService(adapter, noopActionLogStore{})
+	if err != nil {
+		return err
+	}
+	requestID := svc.LastBookingID()
+	if requestID == "" {
+		requestID = "active"
+	}
+	fmt.Printf("Cancelling ride %s in visible browser...\n", requestID)
+	booking, err := svc.ExecuteCancel(ctx, requestID, "user_requested")
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Cancelled: status=%s request_id=%s\n", booking.Status, booking.ID)
+	return nil
+}
+
+type noopActionLogStore struct{}
+
+func (noopActionLogStore) Append(context.Context, domain.ActionEntry) error { return nil }
+func (noopActionLogStore) ReadAll(context.Context) ([]domain.ActionEntry, error) {
+	return nil, nil
+}
+func (noopActionLogStore) Path() string { return "" }
 
 func runBrowserAuth(ctx context.Context) error {
 	current, err := platform.NewMarketplaceAdapterFromEnv()

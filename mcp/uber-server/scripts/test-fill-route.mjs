@@ -5,8 +5,11 @@ import os from "os";
 import path from "path";
 
 const COOKIES_FILE = path.join(os.homedir(), ".striderlabs", "uber", "cookies.json");
-const pickup = "SFO Domestic Garage Level 5, Zone F";
-const dest = "SFO Departures Level curbside";
+const { DEFAULT_PICKUP, DEFAULT_DESTINATION, browserContextOptions } = await import(
+  "./test-route.mjs"
+);
+const pickup = DEFAULT_PICKUP;
+const dest = DEFAULT_DESTINATION;
 
 async function main() {
   const cookies = JSON.parse(fs.readFileSync(COOKIES_FILE, "utf8"));
@@ -14,7 +17,7 @@ async function main() {
     headless: false,
     executablePath: process.env.PLAYWRIGHT_MCP_EXECUTABLE_PATH?.trim() || undefined,
   });
-  const ctx = await browser.newContext({ viewport: { width: 1400, height: 900 } });
+  const ctx = await browser.newContext(browserContextOptions());
   await ctx.addCookies(cookies);
   const page = await ctx.newPage();
   await page.goto("https://m.uber.com/go/home", { waitUntil: "domcontentloaded", timeout: 60000 });

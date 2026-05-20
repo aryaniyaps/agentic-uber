@@ -44,6 +44,12 @@ const STEALTH_INIT_SCRIPT = `
 let browserInstance: Browser | null = null;
 let contextInstance: BrowserContext | null = null;
 let cachedHeadless: boolean | null = null;
+let workflowPage: Page | null = null;
+
+function persistWorkflowPageEnabled(): boolean {
+  const raw = process.env.UBER_MCP_PERSIST_PAGE?.trim().toLowerCase();
+  return raw === "1" || raw === "true" || raw === "yes";
+}
 
 /** Native Windows Node process (not WSL Linux). */
 export function isWindows(): boolean {
@@ -191,13 +197,18 @@ export async function getBrowserContext(headless = true): Promise<BrowserContext
     env,
   });
 
+  const lat = Number.parseFloat(process.env.UBER_MCP_LATITUDE?.trim() ?? "13.0067");
+  const lng = Number.parseFloat(process.env.UBER_MCP_LONGITUDE?.trim() ?? "80.2206");
   contextInstance = await browserInstance.newContext({
     userAgent:
       "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
     viewport: { width: 1280, height: 800 },
-    locale: "en-US",
-    timezoneId: "America/New_York",
-    geolocation: { latitude: 40.7128, longitude: -74.006 },
+    locale: process.env.UBER_MCP_LOCALE?.trim() || "en-IN",
+    timezoneId: process.env.UBER_MCP_TIMEZONE?.trim() || "Asia/Kolkata",
+    geolocation: {
+      latitude: Number.isFinite(lat) ? lat : 13.0067,
+      longitude: Number.isFinite(lng) ? lng : 80.2206,
+    },
     permissions: ["geolocation"],
   });
 
@@ -225,6 +236,10 @@ export async function saveSessionCookies(): Promise<void> {
 }
 
 export async function closeBrowser(): Promise<void> {
+  if (workflowPage && !workflowPage.isClosed()) {
+    await workflowPage.close().catch(() => undefined);
+  }
+  workflowPage = null;
   if (contextInstance) {
     await saveSessionCookies();
     await contextInstance.close();
@@ -242,14 +257,36 @@ export async function withPage<T>(
   headless = true
 ): Promise<T> {
   const ctx = await getBrowserContext(headless);
-  const page = await ctx.newPage();
-  await page.addInitScript(STEALTH_INIT_SCRIPT);
+  const reuse =
+    persistWorkflowPageEnabled() &&
+    workflowPage &&
+    !workflowPage.isClosed() &&
+    cachedHeadless === headless;
+
+  let page: Page;
+  let closeWhenDone = true;
+  if (reuse && workflowPage) {
+    page = workflowPage;
+    closeWhenDone = false;
+  } else {
+    page = await ctx.newPage();
+    await page.addInitScript(STEALTH_INIT_SCRIPT);
+    if (persistWorkflowPageEnabled()) {
+      workflowPage = page;
+    }
+  }
+
   try {
     const result = await fn(page);
     await saveSessionCookies();
     return result;
   } finally {
-    await page.close();
+    if (closeWhenDone) {
+      if (workflowPage === page) {
+        workflowPage = null;
+      }
+      await page.close();
+    }
   }
 }
 

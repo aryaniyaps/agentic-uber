@@ -9,10 +9,12 @@ import (
 	adktool "google.golang.org/adk/tool"
 	"google.golang.org/adk/tool/functiontool"
 
+	"github.com/aryaniyaps/agentic-uber/internal/adapters"
 	"github.com/aryaniyaps/agentic-uber/internal/booking"
 	"github.com/aryaniyaps/agentic-uber/internal/debuglog"
 	"github.com/aryaniyaps/agentic-uber/internal/domain"
 	"github.com/aryaniyaps/agentic-uber/internal/location"
+	"github.com/aryaniyaps/agentic-uber/internal/platform"
 )
 
 type statusArgs struct{}
@@ -24,6 +26,19 @@ type statusResult struct {
 	Message       string `json:"message,omitempty"`
 	LoginCommand  string `json:"login_command,omitempty"`
 	LiveURL       string `json:"live_url,omitempty"`
+	ActionLogPath string `json:"action_log_path,omitempty"`
+	RunID         string `json:"run_id,omitempty"`
+}
+
+type getActionLogArgs struct {
+	Limit int `json:"limit,omitempty" jsonschema:"Maximum entries to return (default 50)."`
+}
+type getActionLogResult struct {
+	Status        string               `json:"status"`
+	ActionLogPath string               `json:"action_log_path"`
+	RunID         string               `json:"run_id"`
+	Count         int                  `json:"count"`
+	Entries       []domain.ActionEntry `json:"entries"`
 }
 
 type loginArgs struct{}
@@ -52,7 +67,15 @@ type logoutResult struct {
 }
 
 type setRouteArgs struct {
-	Address string `json:"address" jsonschema:"Address for pickup or destination."`
+	Address  string `json:"address,omitempty" jsonschema:"Pickup or destination address."`
+	Location string `json:"location,omitempty" jsonschema:"Alias for address (same field)."`
+}
+
+func routeAddressFromArgs(args setRouteArgs) string {
+	if s := strings.TrimSpace(args.Address); s != "" {
+		return s
+	}
+	return strings.TrimSpace(args.Location)
 }
 
 type setRouteResult struct {
@@ -82,9 +105,9 @@ type rideOptionsResult struct {
 }
 
 type requestRideArgs struct {
-	RideType    string `json:"ride_type,omitempty" jsonschema:"Ride type like UberX, Comfort, XL."`
-	Confirm     bool   `json:"confirm,omitempty" jsonschema:"Set true to place the ride request."`
-	AcceptSurge bool   `json:"accept_surge,omitempty" jsonschema:"Set true after the user re-confirms an updated surge fare."`
+	OptionID    string `json:"option_id,omitempty" jsonschema:"Option id from get_ride_options (e.g. uber-web-4). Use summary.cheapest_option_id when user wants the cheapest ride."`
+	RideType    string `json:"ride_type,omitempty" jsonschema:"Ride type like UberX, Comfort, XL. Used when option_id is omitted."`
+	AcceptSurge bool   `json:"accept_surge,omitempty" jsonschema:"Set true only after a fare_updated response and the user re-confirms the new price."`
 	Headless    *bool  `json:"headless,omitempty" jsonschema:"Ignored by ADK tools, kept for MCP parity."`
 }
 
@@ -95,6 +118,10 @@ type requestRideResult struct {
 	DeepLink              string        `json:"deep_link_url,omitempty"`
 	ActionLog             string        `json:"action_log_path,omitempty"`
 	SelectedRide          rideOptionDTO `json:"selected_ride,omitempty"`
+	FinalPriceCents       int           `json:"final_price_cents,omitempty"`
+	FinalPriceDisplay     string        `json:"final_price_display,omitempty"`
+	Pickup                string        `json:"pickup,omitempty"`
+	Destination           string        `json:"destination,omitempty"`
 	OriginalEstimateCents int           `json:"original_estimate_cents,omitempty"`
 	UpdatedEstimateCents  int           `json:"updated_estimate_cents,omitempty"`
 	UpdatedFareText       string        `json:"updated_fare_text,omitempty"`
@@ -165,12 +192,14 @@ func NewTools(svc *booking.Service) ([]adktool.Tool, error) {
 		Name:        "status",
 		Description: "Check Uber authentication and session status, including current pickup and destination if set.",
 	}, func(ctx adktool.Context, _ statusArgs) (statusResult, error) {
+		logToolRequested(svc, ctx, "status", nil)
 		auth, err := svc.AuthStatus(context.Background())
 		if err != nil {
+			logToolFailed(svc, ctx, "status", err, nil)
 			return statusResult{}, err
 		}
 		pickup, destination := svc.RouteQueries()
-		return statusResult{
+		out := statusResult{
 			Authenticated: auth.Authenticated,
 			Marketplace:   auth.Marketplace,
 			Pickup:        pickup,
@@ -178,7 +207,11 @@ func NewTools(svc *booking.Service) ([]adktool.Tool, error) {
 			Message:       auth.Message,
 			LoginCommand:  auth.LoginCommand,
 			LiveURL:       auth.LiveURL,
-		}, nil
+			ActionLogPath: svc.ActionLogPath(),
+			RunID:         svc.RunID(),
+		}
+		logToolExecuted(svc, ctx, "status", map[string]any{"authenticated": auth.Authenticated})
+		return out, nil
 	})
 	if err != nil {
 		return nil, err
@@ -188,11 +221,14 @@ func NewTools(svc *booking.Service) ([]adktool.Tool, error) {
 		Name:        "login",
 		Description: "Start Uber sign-in only when status reports unauthenticated. Opens the native Playwright browser once; saved cookies are reused on later runs. Never accepts passwords via tool calls.",
 	}, func(ctx adktool.Context, _ loginArgs) (loginResult, error) {
+		logToolRequested(svc, ctx, "login", nil)
 		auth, err := svc.Login(context.Background())
 		if err != nil {
+			logToolFailed(svc, ctx, "login", err, nil)
 			return loginResult{}, err
 		}
 		if auth.Authenticated {
+			logToolExecuted(svc, ctx, "login", map[string]any{"status": "already_authenticated"})
 			return loginResult{
 				Status:      "already_authenticated",
 				Message:     auth.Message,
@@ -201,6 +237,7 @@ func NewTools(svc *booking.Service) ([]adktool.Tool, error) {
 				Marketplace: auth.Marketplace,
 			}, nil
 		}
+		logToolExecuted(svc, ctx, "login", map[string]any{"status": "auth_required"})
 		return loginResult{
 			Status:      "auth_required",
 			Message:     auth.Message,
@@ -217,10 +254,13 @@ func NewTools(svc *booking.Service) ([]adktool.Tool, error) {
 		Name:        "import_cookies",
 		Description: "Legacy WSL cookie handoff only. On native Windows use login instead; Playwright persists cookies automatically.",
 	}, func(ctx adktool.Context, args importCookiesArgs) (importCookiesResult, error) {
+		logToolRequested(svc, ctx, "import_cookies", args)
 		auth, err := svc.ImportCookies(context.Background(), strings.TrimSpace(args.Cookies))
 		if err != nil {
+			logToolFailed(svc, ctx, "import_cookies", err, nil)
 			return importCookiesResult{}, err
 		}
+		logToolExecuted(svc, ctx, "import_cookies", map[string]any{"marketplace": auth.Marketplace})
 		return importCookiesResult{
 			Status:      "ok",
 			Message:     auth.Message,
@@ -235,11 +275,14 @@ func NewTools(svc *booking.Service) ([]adktool.Tool, error) {
 		Name:        "logout",
 		Description: "Clear local authentication session artifacts.",
 	}, func(ctx adktool.Context, _ logoutArgs) (logoutResult, error) {
+		logToolRequested(svc, ctx, "logout", nil)
 		if err := svc.Logout(context.Background()); err != nil {
+			logToolFailed(svc, ctx, "logout", err, nil)
 			return logoutResult{}, err
 		}
 		svc.SetRoutePickup("")
 		svc.SetRouteDropoff("")
+		logToolExecuted(svc, ctx, "logout", nil)
 		return logoutResult{
 			Status:      "logged_out",
 			Message:     "Cleared local auth/session state.",
@@ -254,11 +297,16 @@ func NewTools(svc *booking.Service) ([]adktool.Tool, error) {
 		Name:        "set_pickup",
 		Description: "Set the pickup location for the current route.",
 	}, func(ctx adktool.Context, args setRouteArgs) (setRouteResult, error) {
-		if strings.TrimSpace(args.Address) == "" {
-			return setRouteResult{}, fmt.Errorf("set_pickup requires address")
+		logToolRequested(svc, ctx, "set_pickup", args)
+		addr := routeAddressFromArgs(args)
+		if addr == "" {
+			err := fmt.Errorf("set_pickup requires address")
+			logToolFailed(svc, ctx, "set_pickup", err, nil)
+			return setRouteResult{}, err
 		}
-		svc.SetRoutePickup(strings.TrimSpace(args.Address))
+		svc.SetRoutePickup(addr)
 		pickup, destination := svc.RouteQueries()
+		logToolExecuted(svc, ctx, "set_pickup", map[string]any{"pickup": pickup, "destination": destination})
 		return setRouteResult{Status: "ok", Pickup: pickup, Destination: destination}, nil
 	})
 	if err != nil {
@@ -269,11 +317,16 @@ func NewTools(svc *booking.Service) ([]adktool.Tool, error) {
 		Name:        "set_destination",
 		Description: "Set the destination location for the current route.",
 	}, func(ctx adktool.Context, args setRouteArgs) (setRouteResult, error) {
-		if strings.TrimSpace(args.Address) == "" {
-			return setRouteResult{}, fmt.Errorf("set_destination requires address")
+		logToolRequested(svc, ctx, "set_destination", args)
+		addr := routeAddressFromArgs(args)
+		if addr == "" {
+			err := fmt.Errorf("set_destination requires address")
+			logToolFailed(svc, ctx, "set_destination", err, nil)
+			return setRouteResult{}, err
 		}
-		svc.SetRouteDropoff(strings.TrimSpace(args.Address))
+		svc.SetRouteDropoff(addr)
 		pickup, destination := svc.RouteQueries()
+		logToolExecuted(svc, ctx, "set_destination", map[string]any{"pickup": pickup, "destination": destination})
 		return setRouteResult{Status: "ok", Pickup: pickup, Destination: destination}, nil
 	})
 	if err != nil {
@@ -282,9 +335,20 @@ func NewTools(svc *booking.Service) ([]adktool.Tool, error) {
 
 	getFareEstimateTool, err := functiontool.New(functiontool.Config{
 		Name:        "get_fare_estimate",
-		Description: "Get real fare estimates from authenticated Uber web (requires login). No placeholder preview pricing.",
+		Description: "Get real fare estimates from authenticated m.uber.com via Playwright (requires login). Never returns mock or placeholder pricing.",
 	}, func(ctx adktool.Context, args routeOptionsArgs) (rideOptionsResult, error) {
-		return discoverOptionsWithRoute(svc, args.Pickup, args.Destination)
+		logToolRequested(svc, ctx, "get_fare_estimate", args)
+		if err := platform.AssertRealUberWebMarketplace(); err != nil {
+			logToolFailed(svc, ctx, "get_fare_estimate", err, nil)
+			return rideOptionsResult{}, err
+		}
+		out, err := discoverOptionsWithRoute(ctx, svc, args.Pickup, args.Destination)
+		if err != nil {
+			logToolFailed(svc, ctx, "get_fare_estimate", err, nil)
+			return rideOptionsResult{}, err
+		}
+		logToolExecuted(svc, ctx, "get_fare_estimate", map[string]any{"options_count": len(out.Options)})
+		return out, nil
 	})
 	if err != nil {
 		return nil, err
@@ -292,84 +356,62 @@ func NewTools(svc *booking.Service) ([]adktool.Tool, error) {
 
 	getRideOptionsTool, err := functiontool.New(functiontool.Config{
 		Name:        "get_ride_options",
-		Description: "Get real ride types with pricing and ETAs from authenticated Uber web (requires login).",
+		Description: "Get real ride types with pricing and ETAs from authenticated m.uber.com via Playwright (requires login). Never mocked.",
 	}, func(ctx adktool.Context, args routeOptionsArgs) (rideOptionsResult, error) {
-		return discoverOptionsWithRoute(svc, args.Pickup, args.Destination)
+		logToolRequested(svc, ctx, "get_ride_options", args)
+		if err := platform.AssertRealUberWebMarketplace(); err != nil {
+			logToolFailed(svc, ctx, "get_ride_options", err, nil)
+			return rideOptionsResult{}, err
+		}
+		out, err := discoverOptionsWithRoute(ctx, svc, args.Pickup, args.Destination)
+		if err != nil {
+			logToolFailed(svc, ctx, "get_ride_options", err, nil)
+			return rideOptionsResult{}, err
+		}
+		logToolExecuted(svc, ctx, "get_ride_options", map[string]any{"options_count": len(out.Options)})
+		return out, nil
 	})
 	if err != nil {
 		return nil, err
 	}
 
 	requestRideTool, err := functiontool.New(functiontool.Config{
-		Name:        "request_ride",
-		Description: "Preview or request a ride. When confirm=true, a confirmation step is required before booking.",
+		Name:                "request_ride",
+		Description:         "Book a ride for option_id on m.uber.com. State the final price in chat before calling this tool; ADK then shows Confirm/Reject buttons.",
+		RequireConfirmation: true,
 	}, func(ctx adktool.Context, args requestRideArgs) (requestRideResult, error) {
-		opt, err := selectOptionForRequest(svc, strings.TrimSpace(args.RideType))
-		if err != nil {
+		logToolRequested(svc, ctx, "request_ride", args)
+		if err := platform.AssertRealUberWebMarketplace(); err != nil {
+			logToolFailed(svc, ctx, "request_ride", err, nil)
 			return requestRideResult{}, err
 		}
-		if !args.Confirm {
-			return requestRideResult{
-				Status:       "preview_only",
-				SelectedRide: toOptionDTO(opt),
-				Preview:      true,
-				NextStep:     "Call request_ride with confirm=true to place this request.",
-			}, nil
+		opt, err := selectOptionForRequest(svc, strings.TrimSpace(args.OptionID), strings.TrimSpace(args.RideType))
+		if err != nil {
+			logToolFailed(svc, ctx, "request_ride", err, nil)
+			return requestRideResult{}, err
 		}
-		pending, hasSurgePending := svc.SurgePending(opt.ID)
+		logToolVerified(svc, ctx, "request_ride", map[string]any{
+			"option_id": opt.ID,
+			"product":   opt.ProductName,
+		})
+		selected := toOptionDTO(opt)
+		pickup, destination := svc.RouteQueries()
+		finalPrice := formatMoney(opt.EstimateCents, opt.Currency)
 
-		if conf := ctx.ToolConfirmation(); conf == nil {
-			_ = svc.LogPhase(context.Background(), "requested", "request_ride", map[string]any{"option_id": opt.ID})
-			var hint string
-			var payload map[string]any
-			if hasSurgePending || args.AcceptSurge {
-				hint = confirmationHint(fmt.Sprintf(
-					"Surge updated fare: request %s for %s %d cents (was %d cents, surge %.2fx)",
-					opt.ProductName,
-					pending.Currency,
-					pending.UpdatedPriceCents,
-					pending.OriginalEstimateCents,
-					pending.SurgeMultiplier,
-				), nil)
-				payload = map[string]any{
-					"option_id":               opt.ID,
-					"product":                 opt.ProductName,
-					"currency":                pending.Currency,
-					"original_estimate_cents": pending.OriginalEstimateCents,
-					"updated_estimate_cents":  pending.UpdatedPriceCents,
-					"surge_multiplier":        pending.SurgeMultiplier,
-					"surge_reconfirmation":    true,
-				}
-			} else {
-				hint = confirmationHint(fmt.Sprintf(
-					"Request %s for %s %d cents (surge %.2fx)",
-					opt.ProductName, opt.Currency, opt.EstimateCents, opt.SurgeMultiplier,
-				), nil)
-				payload = map[string]any{
-					"option_id":        opt.ID,
-					"product":          opt.ProductName,
-					"currency":         opt.Currency,
-					"estimate_cents":   opt.EstimateCents,
-					"surge_multiplier": opt.SurgeMultiplier,
-				}
-			}
-			if err := ctx.RequestConfirmation(hint, payload); err != nil {
-				return requestRideResult{}, err
-			}
-			ctx.Actions().SkipSummarization = true
+		if conf := ctx.ToolConfirmation(); conf != nil && !conf.Confirmed {
+			logToolPhase(svc, ctx, "denied", "request_ride", map[string]any{"option_id": opt.ID})
 			return requestRideResult{
-				Status:       "awaiting_confirmation",
-				SelectedRide: toOptionDTO(opt),
-				Preview:      false,
-			}, fmt.Errorf("request_ride: %w", adktool.ErrConfirmationRequired)
-		} else if !conf.Confirmed {
-			_ = svc.LogPhase(context.Background(), "denied", "request_ride", map[string]any{"option_id": opt.ID})
-			return requestRideResult{
-				Status:       "cancelled_by_user",
-				SelectedRide: toOptionDTO(opt),
-				Preview:      false,
+				Status:            "cancelled_by_user",
+				SelectedRide:      selected,
+				FinalPriceDisplay: finalPrice,
+				Pickup:            pickup,
+				Destination:       destination,
+				Preview:           false,
+				NextStep:          "Booking was not placed.",
 			}, nil
 		}
+
+		_, hasSurgePending := svc.SurgePending(opt.ID)
 
 		var booked domain.Booking
 		var bookErr error
@@ -384,28 +426,47 @@ func NewTools(svc *booking.Service) ([]adktool.Tool, error) {
 				updated := toOptionDTO(opt)
 				updated.EstimateCents = surge.Update.UpdatedPriceCents
 				updated.SurgeMultiplier = surge.Update.SurgeMultiplier
+				logToolPhase(svc, ctx, "fare_updated", "request_ride", map[string]any{
+					"original_estimate_cents": surge.Update.OriginalEstimateCents,
+					"updated_price_cents":     surge.Update.UpdatedPriceCents,
+					"surge_multiplier":        surge.Update.SurgeMultiplier,
+				})
+				updatedPrice := formatMoney(surge.Update.UpdatedPriceCents, surge.Update.Currency)
 				return requestRideResult{
 					Status:                "fare_updated",
 					SelectedRide:          updated,
+					FinalPriceCents:       surge.Update.UpdatedPriceCents,
+					FinalPriceDisplay:     updatedPrice,
 					OriginalEstimateCents: surge.Update.OriginalEstimateCents,
 					UpdatedEstimateCents:  surge.Update.UpdatedPriceCents,
 					UpdatedFareText:       surge.Update.FareText,
 					SurgeMultiplier:       surge.Update.SurgeMultiplier,
 					Preview:               false,
-					NextStep: "Tell the user the fare increased, show the new price, and after they agree call request_ride with confirm=true and accept_surge=true.",
+					NextStep: fmt.Sprintf(
+						"Final price is now %s (was %s, surge %.2fx). Tell the user this new total, then call request_ride with accept_surge=true and option_id=%q.",
+						updatedPrice,
+						formatMoney(surge.Update.OriginalEstimateCents, surge.Update.Currency),
+						surge.Update.SurgeMultiplier,
+						opt.ID,
+					),
 				}, nil
 			}
+			logToolFailed(svc, ctx, "request_ride", bookErr, map[string]any{"option_id": opt.ID})
 			return requestRideResult{}, bookErr
 		}
-		_ = svc.LogPhase(context.Background(), "executed", "request_ride", map[string]any{"request_id": booked.ID, "option_id": opt.ID})
+		logToolExecuted(svc, ctx, "request_ride", map[string]any{"request_id": booked.ID, "option_id": opt.ID, "status": booked.Status})
 		return requestRideResult{
-			Status:       booked.Status,
-			RequestID:    booked.ID,
-			Provider:     booked.Provider,
-			DeepLink:     booked.DeepLinkURL,
-			ActionLog:    svc.ActionLogPath(),
-			SelectedRide: toOptionDTO(opt),
-			Preview:      false,
+			Status:            booked.Status,
+			RequestID:         booked.ID,
+			Provider:          booked.Provider,
+			DeepLink:          booked.DeepLinkURL,
+			ActionLog:         svc.ActionLogPath(),
+			SelectedRide:      selected,
+			FinalPriceCents:   opt.EstimateCents,
+			FinalPriceDisplay: finalPrice,
+			Pickup:            pickup,
+			Destination:       destination,
+			Preview:           false,
 		}, nil
 	})
 	if err != nil {
@@ -416,10 +477,13 @@ func NewTools(svc *booking.Service) ([]adktool.Tool, error) {
 		Name:        "get_ride_status",
 		Description: "Get the status of the current or most recent ride.",
 	}, func(ctx adktool.Context, args getRideStatusArgs) (getRideStatusResult, error) {
+		logToolRequested(svc, ctx, "get_ride_status", args)
 		booking, err := svc.GetTripStatus(context.Background(), "")
 		if err != nil {
+			logToolFailed(svc, ctx, "get_ride_status", err, nil)
 			return getRideStatusResult{}, err
 		}
+		logToolExecuted(svc, ctx, "get_ride_status", map[string]any{"request_id": booking.ID, "status": booking.Status})
 		return getRideStatusResult{
 			RequestID:   booking.ID,
 			Status:      booking.Status,
@@ -433,13 +497,17 @@ func NewTools(svc *booking.Service) ([]adktool.Tool, error) {
 
 	cancelRideTool, err := functiontool.New(functiontool.Config{
 		Name:        "cancel_ride",
-		Description: "Preview or cancel a pending/active ride. When confirm=true, a confirmation step is required.",
+		Description: "Preview or cancel a ride. Use confirm=true to cancel after the user agrees in chat.",
 	}, func(ctx adktool.Context, args cancelRideArgs) (cancelRideResult, error) {
+		logToolRequested(svc, ctx, "cancel_ride", args)
 		requestID := svc.LastBookingID()
 		if requestID == "" {
-			return cancelRideResult{}, fmt.Errorf("no active ride found; request a ride first")
+			err := fmt.Errorf("no active ride found; request a ride first")
+			logToolFailed(svc, ctx, "cancel_ride", err, nil)
+			return cancelRideResult{}, err
 		}
 		if !args.Confirm {
+			logToolExecuted(svc, ctx, "cancel_ride", map[string]any{"status": "preview_only", "request_id": requestID})
 			return cancelRideResult{
 				Status:    "preview_only",
 				RequestID: requestID,
@@ -447,30 +515,12 @@ func NewTools(svc *booking.Service) ([]adktool.Tool, error) {
 				NextStep:  "Call cancel_ride with confirm=true to proceed.",
 			}, nil
 		}
-		if conf := ctx.ToolConfirmation(); conf == nil {
-			if err := ctx.RequestConfirmation(
-				confirmationHint(fmt.Sprintf("Cancel ride %s", requestID), nil),
-				map[string]any{"request_id": requestID, "reason": args.Reason},
-			); err != nil {
-				return cancelRideResult{}, err
-			}
-			ctx.Actions().SkipSummarization = true
-			return cancelRideResult{
-				Status:    "awaiting_confirmation",
-				RequestID: requestID,
-				Preview:   false,
-			}, fmt.Errorf("cancel_ride: %w", adktool.ErrConfirmationRequired)
-		} else if !conf.Confirmed {
-			return cancelRideResult{
-				Status:    "cancelled_by_user",
-				RequestID: requestID,
-				Preview:   false,
-			}, nil
-		}
 		cancelled, err := svc.ExecuteCancel(context.Background(), requestID, args.Reason)
 		if err != nil {
+			logToolFailed(svc, ctx, "cancel_ride", err, map[string]any{"request_id": requestID})
 			return cancelRideResult{}, err
 		}
+		logToolExecuted(svc, ctx, "cancel_ride", map[string]any{"request_id": cancelled.ID, "status": cancelled.Status})
 		return cancelRideResult{
 			Status:    cancelled.Status,
 			RequestID: cancelled.ID,
@@ -485,6 +535,7 @@ func NewTools(svc *booking.Service) ([]adktool.Tool, error) {
 		Name:        "get_ride_history",
 		Description: "Get recent Uber ride history.",
 	}, func(ctx adktool.Context, args getRideHistoryArgs) (getRideHistoryResult, error) {
+		logToolRequested(svc, ctx, "get_ride_history", args)
 		limit := args.Limit
 		if limit <= 0 {
 			limit = 10
@@ -496,9 +547,50 @@ func NewTools(svc *booking.Service) ([]adktool.Tool, error) {
 				Message: err.Error(),
 			}, nil
 		}
+		logToolExecuted(svc, ctx, "get_ride_history", map[string]any{"entries_count": len(entries)})
 		return getRideHistoryResult{
 			Status:  "ok",
 			Entries: entries,
+		}, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	getActionLogTool, err := functiontool.New(functiontool.Config{
+		Name:        "get_action_log",
+		Description: "Read the append-only action log for this server run (requested/verified/executed/failed events).",
+	}, func(ctx adktool.Context, args getActionLogArgs) (getActionLogResult, error) {
+		logToolRequested(svc, ctx, "get_action_log", args)
+		entries, err := svc.GetActionLog(context.Background())
+		if err != nil {
+			logToolFailed(svc, ctx, "get_action_log", err, nil)
+			return getActionLogResult{}, err
+		}
+		sessionID := ctx.SessionID()
+		filtered := entries
+		if strings.TrimSpace(sessionID) != "" {
+			filtered = make([]domain.ActionEntry, 0, len(entries))
+			for _, e := range entries {
+				if e.SessionID == sessionID || (e.SessionID == "" && matchSessionInDetails(e, sessionID)) {
+					filtered = append(filtered, e)
+				}
+			}
+		}
+		limit := args.Limit
+		if limit <= 0 {
+			limit = 50
+		}
+		if len(filtered) > limit {
+			filtered = filtered[len(filtered)-limit:]
+		}
+		logToolExecuted(svc, ctx, "get_action_log", map[string]any{"count": len(filtered)})
+		return getActionLogResult{
+			Status:        "ok",
+			ActionLogPath: svc.ActionLogPath(),
+			RunID:         svc.RunID(),
+			Count:         len(filtered),
+			Entries:       filtered,
 		}, nil
 	})
 	if err != nil {
@@ -518,10 +610,19 @@ func NewTools(svc *booking.Service) ([]adktool.Tool, error) {
 		getRideStatusTool,
 		cancelRideTool,
 		getRideHistoryTool,
+		getActionLogTool,
 	}, nil
 }
 
-func discoverOptionsWithRoute(svc *booking.Service, pickupOverride, destinationOverride string) (rideOptionsResult, error) {
+func matchSessionInDetails(e domain.ActionEntry, sessionID string) bool {
+	if e.Details == nil {
+		return false
+	}
+	sid, _ := e.Details["session_id"].(string)
+	return sid == sessionID
+}
+
+func discoverOptionsWithRoute(ctx adktool.Context, svc *booking.Service, pickupOverride, destinationOverride string) (rideOptionsResult, error) {
 	pickupQuery, destinationQuery := svc.RouteQueries()
 	if strings.TrimSpace(pickupOverride) != "" {
 		pickupQuery = strings.TrimSpace(pickupOverride)
@@ -545,6 +646,7 @@ func discoverOptionsWithRoute(svc *booking.Service, pickupOverride, destinationO
 		if !auth.Authenticated {
 			return rideOptionsResult{}, fmt.Errorf("not authenticated: %s — run the login tool first", auth.Message)
 		}
+		logToolVerified(svc, ctx, "discover_options", map[string]any{"authenticated": true})
 	}
 	pickup, err := resolveAndRequireCoordinates(context.Background(), svc, pickupQuery)
 	if err != nil {
@@ -558,9 +660,18 @@ func discoverOptionsWithRoute(svc *booking.Service, pickupOverride, destinationO
 	if err != nil {
 		return rideOptionsResult{}, err
 	}
+	if err := adapters.ValidateRealRideOptions(options); err != nil {
+		return rideOptionsResult{}, err
+	}
 	out := make([]rideOptionDTO, 0, len(options))
 	for _, opt := range options {
+		if adapters.IsMockOptionID(opt.ID) {
+			continue
+		}
 		out = append(out, toOptionDTO(opt))
+	}
+	if len(out) == 0 {
+		return rideOptionsResult{}, adapters.ErrMockRideData
 	}
 	return rideOptionsResult{
 		Options: out,
@@ -568,11 +679,24 @@ func discoverOptionsWithRoute(svc *booking.Service, pickupOverride, destinationO
 	}, nil
 }
 
-func selectOptionForRequest(svc *booking.Service, rideType string) (domain.RideOption, error) {
+func selectOptionForRequest(svc *booking.Service, optionID, rideType string) (domain.RideOption, error) {
+	optionID = strings.TrimSpace(optionID)
+	if optionID != "" {
+		opt, err := svc.VerifyOption(optionID)
+		if err == nil {
+			return opt, nil
+		}
+		// Stale cache: refresh once then retry by id.
+		pickup, destination := svc.RouteQueries()
+		if _, derr := discoverOptionsWithRoute(nil, svc, pickup, destination); derr != nil {
+			return domain.RideOption{}, err
+		}
+		return svc.VerifyOption(optionID)
+	}
 	options := svc.LastOptions()
 	if len(options) == 0 {
 		pickup, destination := svc.RouteQueries()
-		if _, err := discoverOptionsWithRoute(svc, pickup, destination); err != nil {
+		if _, err := discoverOptionsWithRoute(nil, svc, pickup, destination); err != nil {
 			return domain.RideOption{}, err
 		}
 		options = svc.LastOptions()

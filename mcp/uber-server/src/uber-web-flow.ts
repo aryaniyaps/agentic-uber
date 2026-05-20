@@ -247,18 +247,176 @@ export async function scrapeFareCardsFromPage(page: Page) {
   }, pageSurge);
 }
 
+/** Strip scrape artifacts so "SharePerson" → "Share" for Request button matching. */
+export function normalizeProductLabel(raw: string): string {
+  let s = (raw ?? "")
+    .replace(/radio button selected/gi, "")
+    .replace(/\d+\s*min.*/gi, "")
+    .replace(/[₹$€£]\s*[\d,.]+/g, "")
+    .trim();
+  s = s.replace(/person$/i, "").replace(/person/gi, " ").replace(/\s+/g, " ").trim();
+  return s;
+}
+
+/** Regexes for dynamic CTA labels like "Request Uber Go", "Request Share", "Request Auto". */
+export function requestButtonNamePatterns(productLabel: string): RegExp[] {
+  const norm = normalizeProductLabel(productLabel);
+  const patterns: RegExp[] = [];
+  if (norm.length >= 2) {
+    const escaped = norm.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    patterns.push(new RegExp(`^request\\s+${escaped}\\b`, "i"));
+    patterns.push(new RegExp(`^request\\s+uber\\s*${escaped}\\b`, "i"));
+  }
+  patterns.push(
+    /^request\s+(uber\s*)?(go(\s*ac)?|x|xl|auto|share|comfort|black|assist|electric|pet|green|moto|one|premier|bike(\s*saver)?|scooty)\b/i
+  );
+  return patterns;
+}
+
+export async function waitForRideOptionRows(page: Page): Promise<boolean> {
+  if (page.url().includes("/product-selection")) {
+    return true;
+  }
+  const chooseRide = page.getByText(/choose a ride/i).first();
+  if (await chooseRide.isVisible({ timeout: 12000 }).catch(() => false)) {
+    return true;
+  }
+  const requestCta = page.getByRole("button", { name: /^request\s+/i }).first();
+  if (await requestCta.isVisible({ timeout: 8000 }).catch(() => false)) {
+    return true;
+  }
+  const radios = page.getByRole("radio");
+  if ((await radios.count().catch(() => 0)) > 0) {
+    await radios.first().waitFor({ state: "visible", timeout: 8000 }).catch(() => undefined);
+    return (await radios.count()) > 0;
+  }
+  const row = page
+    .locator(
+      '[data-testid*="product"], [class*="ProductSelector"], [class*="RideOption"]'
+    )
+    .first();
+  return row.isVisible({ timeout: 8000 }).catch(() => false);
+}
+
+/** Read label from sticky CTA e.g. "Request Share" (m.uber.com uses cards, not radios). */
+export async function readSelectedRideLabel(page: Page): Promise<string> {
+  const requestBtn = page
+    .getByRole("button", { name: /^request\s+(?!search)/i })
+    .filter({ hasNotText: /^search$/i })
+    .first();
+  if (await requestBtn.isVisible({ timeout: 2500 }).catch(() => false)) {
+    const text = ((await requestBtn.innerText().catch(() => "")) || "").trim();
+    const m = text.match(/^request\s+(.+)$/i);
+    if (m?.[1]) {
+      return normalizeProductLabel(m[1]);
+    }
+  }
+
+  const label = await page.evaluate(() => {
+    const checked =
+      document.querySelector('[role="radio"][aria-checked="true"]') ??
+      document.querySelector('input[type="radio"]:checked')?.closest('[role="radio"]');
+    if (checked) {
+      return (checked.textContent ?? "").replace(/\s+/g, " ").trim();
+    }
+    const bordered = Array.from(document.querySelectorAll("div, li, button")).find((el) => {
+      const style = getComputedStyle(el);
+      const text = (el.textContent ?? "").replace(/\s+/g, " ");
+      return (
+        (style.borderWidth?.includes("2") || el.className.includes("selected")) &&
+        /(Share|UberX|UberXL|Electric|Comfort|Auto|Go)\b/i.test(text) &&
+        /[$₹€£]\s*\d/.test(text)
+      );
+    });
+    return (bordered?.textContent ?? "").replace(/\s+/g, " ").trim();
+  });
+  return normalizeProductLabel(label);
+}
+
+export type SelectRideProductResult = { selected: boolean; label: string };
+
+/** Click the Nth priced ride card on product-selection (same order as scrapeFareCardsFromPage). */
+export async function clickRideCardByIndex(page: Page, index: number): Promise<boolean> {
+  return page.evaluate((idx) => {
+    const fareRe = /(?:₹|Rs\.?\s*|[$€£])\s*\d+/i;
+    const productRe =
+      /(Share|UberX|UberXL|Electric|Comfort|Assist|Black|Auto|Uber\s*Go|Green|Moto|Premier|One)/i;
+
+    const candidates: HTMLElement[] = [];
+    for (const el of Array.from(
+      document.querySelectorAll("div, li, button, [role='button']")
+    )) {
+      const text = (el.textContent ?? "").replace(/\s+/g, " ").trim();
+      if (!fareRe.test(text) || !productRe.test(text) || text.length < 12 || text.length > 240) {
+        continue;
+      }
+      const childHasFare = Array.from(el.children).some((child: Element) => {
+        const ct = (child.textContent ?? "").replace(/\s+/g, " ").trim();
+        return fareRe.test(ct) && productRe.test(ct) && ct.length < 240;
+      });
+      if (childHasFare) continue;
+      candidates.push(el as HTMLElement);
+    }
+
+    const unique: HTMLElement[] = [];
+    const seen = new Set<string>();
+    for (const el of candidates) {
+      const key = (el.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 100);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      unique.push(el);
+    }
+
+    if (idx >= 0 && idx < unique.length) {
+      unique[idx].click();
+      return true;
+    }
+    return false;
+  }, index);
+}
+
+/** Select a fare card on /go/product-selection (same order as scrapeFareCardsFromPage). */
 export async function selectRideProduct(
   page: Page,
   rideType: string,
   optionId?: string
-): Promise<boolean> {
+): Promise<SelectRideProductResult> {
   const index = parseOptionIndex(optionId);
+  const fares = await scrapeFareCardsFromPage(page);
+  let targetName = normalizeProductLabel(rideType);
+  if (index !== null && index >= 0 && index < fares.length) {
+    targetName = normalizeProductLabel(fares[index]?.type || fares[index]?.description || targetName);
+  }
+
+  if (index !== null && (await clickRideCardByIndex(page, index))) {
+    await page.waitForTimeout(800);
+    const label = await readSelectedRideLabel(page);
+    return { selected: true, label: label || targetName };
+  }
+
+  if (targetName.length >= 2) {
+    const token = targetName.split(/\s+/)[0].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const byName = page
+      .locator("div, li, button")
+      .filter({ hasText: new RegExp(`\\b${token}\\b`, "i") })
+      .filter({ hasText: /[$₹€£]\s*\d/ });
+    const count = await byName.count().catch(() => 0);
+    for (let i = 0; i < count; i++) {
+      const el = byName.nth(i);
+      const text = ((await el.innerText().catch(() => "")) || "").replace(/\s+/g, " ");
+      if (text.length > 220) continue;
+      await el.click({ timeout: 5000 });
+      await page.waitForTimeout(800);
+      return { selected: true, label: (await readSelectedRideLabel(page)) || targetName };
+    }
+  }
+
   const radios = page.getByRole("radio");
   const radioCount = await radios.count().catch(() => 0);
-
   if (index !== null && index < radioCount) {
     await radios.nth(index).click();
-    return true;
+    await page.waitForTimeout(600);
+    return { selected: true, label: (await readSelectedRideLabel(page)) || targetName };
   }
 
   const rideTypeEls = await page.$$(
@@ -267,33 +425,221 @@ export async function selectRideProduct(
   const want = rideType.toLowerCase();
   for (const el of rideTypeEls) {
     const text = (await el.textContent())?.toLowerCase() ?? "";
-    if (text.includes(want)) {
+    if (want && text.includes(want)) {
       await el.click();
-      return true;
+      await page.waitForTimeout(600);
+      return { selected: true, label: (await readSelectedRideLabel(page)) || targetName };
     }
   }
-  if (radioCount > 0) {
-    await radios.first().click();
-    return true;
-  }
-  return false;
+
+  return { selected: false, label: targetName };
 }
 
-export async function clickPrimaryRideAction(page: Page): Promise<boolean> {
-  const candidates = [
-    page.getByRole("button", { name: /^(request|confirm|order)/i }),
-    page.locator(
-      'button:has-text("Request"), button:has-text("Confirm"), [data-testid="request-button"], [class*="RequestButton"]'
-    ),
-  ];
-  for (const locator of candidates) {
-    const target = locator.first();
-    if (await target.isVisible({ timeout: 3000 }).catch(() => false)) {
-      await target.click();
-      return true;
+/** m.uber.com often opens /go/drop after picking a product; Search returns to product-selection. */
+export async function confirmDropoffAndReturnToProducts(page: Page): Promise<boolean> {
+  if (!page.url().includes("/go/drop")) {
+    return false;
+  }
+  const searchBtn = page.getByRole("button", { name: /^search$/i }).first();
+  if (!(await searchBtn.isVisible({ timeout: 4000 }).catch(() => false))) {
+    return false;
+  }
+  await searchBtn.click({ timeout: 8000 });
+  await page.waitForTimeout(3500);
+  return page.url().includes("product-selection");
+}
+
+/** Select option, confirm /go/drop if needed, re-select so Request CTA matches the chosen product. */
+export async function prepareProductSelectionForRequest(
+  page: Page,
+  rideType: string,
+  optionId?: string
+): Promise<SelectRideProductResult> {
+  let selection = await selectRideProduct(page, rideType, optionId);
+  if (!selection.selected) {
+    return selection;
+  }
+
+  if (await confirmDropoffAndReturnToProducts(page)) {
+    selection = await selectRideProduct(page, rideType, optionId);
+    const label = await readSelectedRideLabel(page);
+    if (selection.selected && label) {
+      selection = { selected: true, label };
     }
   }
-  return false;
+
+  return selection;
+}
+
+export type BookingWizardResult = {
+  completed: boolean;
+  steps: string[];
+  blocked_reason?: string;
+  page_url: string;
+};
+
+/**
+ * Steps after "Request {product}" on m.uber.com: pickup refinement (Next) → Confirm and request → optional drop Search.
+ */
+export async function completeBookingWizardAfterRequest(page: Page): Promise<BookingWizardResult> {
+  const steps: string[] = [];
+
+  for (let round = 0; round < 10; round++) {
+    await dismissBlockingModals(page);
+    const url = page.url();
+
+    if (await isSurgeDialogVisible(page)) {
+      return {
+        completed: false,
+        steps,
+        blocked_reason: "surge_dialog",
+        page_url: url,
+      };
+    }
+
+    if (await page.getByText(/add payment method/i).first().isVisible({ timeout: 1200 }).catch(() => false)) {
+      return {
+        completed: false,
+        steps,
+        blocked_reason: "payment_method_required",
+        page_url: url,
+      };
+    }
+
+    if (
+      await page
+        .getByRole("button", { name: /select another ride/i })
+        .first()
+        .isVisible({ timeout: 800 })
+        .catch(() => false)
+    ) {
+      const snippet = await page.evaluate(() =>
+        (document.body.innerText ?? "").replace(/\s+/g, " ").trim().slice(0, 240)
+      );
+      return {
+        completed: false,
+        steps,
+        blocked_reason: snippet || "booking_blocked",
+        page_url: url,
+      };
+    }
+
+    if (url.includes("/on-trip") || url.includes("/status")) {
+      steps.push("on_trip_url");
+      return { completed: true, steps, page_url: url };
+    }
+
+    const trip = await scrapeTripStatus(page);
+    if (trip.has_active_ride) {
+      steps.push("active_trip_detected");
+      return { completed: true, steps, page_url: trip.page_url ?? url };
+    }
+
+    if (url.includes("pickup/refinement")) {
+      const nextBtn = page.getByRole("button", { name: /^next$/i }).first();
+      if (await nextBtn.isVisible({ timeout: 2000 }).catch(() => false)) {
+        await nextBtn.click({ timeout: 5000 });
+        steps.push("pickup_next");
+        await page.waitForTimeout(2500);
+        continue;
+      }
+    }
+
+    if (url.includes("/go/drop")) {
+      const searchBtn = page.getByRole("button", { name: /^search$/i }).first();
+      if (await searchBtn.isVisible({ timeout: 2000 }).catch(() => false)) {
+        await searchBtn.click({ timeout: 5000 });
+        steps.push("drop_search");
+        await page.waitForTimeout(3000);
+        continue;
+      }
+    }
+
+    const confirmBtns = page.getByRole("button", { name: /confirm and request/i });
+    const confirmCount = await confirmBtns.count().catch(() => 0);
+    if (confirmCount > 0) {
+      const btn = confirmBtns.nth(confirmCount - 1);
+      if (await btn.isVisible({ timeout: 2000 }).catch(() => false)) {
+        await btn.click({ timeout: 8000 });
+        steps.push("confirm_and_request");
+        await page.waitForTimeout(4000);
+        continue;
+      }
+    }
+
+    const confirmOnly = page.getByRole("button", { name: /^confirm$/i }).first();
+    if (await confirmOnly.isVisible({ timeout: 1500 }).catch(() => false)) {
+      await confirmOnly.click({ timeout: 5000 });
+      steps.push("confirm");
+      await page.waitForTimeout(2500);
+      continue;
+    }
+
+    break;
+  }
+
+  return {
+    completed: false,
+    steps,
+    blocked_reason: "wizard_incomplete",
+    page_url: page.url(),
+  };
+}
+
+export type ClickRequestRideResult = { clicked: boolean; button_text: string };
+
+/** Click the product-specific primary CTA (e.g. "Request Share"), not generic Search/Confirm. */
+export async function clickRequestRideButton(
+  page: Page,
+  productLabel = ""
+): Promise<ClickRequestRideResult> {
+  await dismissBlockingModals(page);
+
+  const patterns = requestButtonNamePatterns(productLabel);
+  for (const pattern of patterns) {
+    const btn = page.getByRole("button", { name: pattern }).first();
+    if (!(await btn.isVisible({ timeout: 2500 }).catch(() => false))) {
+      continue;
+    }
+    const text = ((await btn.innerText().catch(() => "")) || "").trim();
+    if (!text || /^search$/i.test(text)) {
+      continue;
+    }
+    await btn.click({ timeout: 5000 });
+    return { clicked: true, button_text: text };
+  }
+
+  const requestButtons = page.getByRole("button", { name: /^request\b/i });
+  const count = await requestButtons.count().catch(() => 0);
+  for (let i = 0; i < count; i++) {
+    const btn = requestButtons.nth(i);
+    const text = ((await btn.innerText().catch(() => "")) || "").trim();
+    if (!text || /^search$/i.test(text)) {
+      continue;
+    }
+    if (!/^request\s+/i.test(text)) {
+      continue;
+    }
+    await btn.click({ timeout: 5000 });
+    return { clicked: true, button_text: text };
+  }
+
+  const fallback = page.locator(
+    '[data-testid="request-button"], [class*="RequestButton"] button, button:has-text("Request")'
+  );
+  if (await fallback.first().isVisible({ timeout: 2000 }).catch(() => false)) {
+    const text = ((await fallback.first().innerText().catch(() => "")) || "").trim();
+    await fallback.first().click({ timeout: 5000 });
+    return { clicked: true, button_text: text || "Request" };
+  }
+
+  return { clicked: false, button_text: "" };
+}
+
+/** @deprecated Use clickRequestRideButton */
+export async function clickPrimaryRideAction(page: Page): Promise<boolean> {
+  const result = await clickRequestRideButton(page);
+  return result.clicked;
 }
 
 export async function isSurgeDialogVisible(page: Page): Promise<boolean> {
@@ -357,22 +703,110 @@ export type RequestProbeResult =
       price_cents: number;
       fare_text: string;
       surge_multiplier: number;
+      wizard_steps?: string[];
+      wizard_blocked?: string;
     }
   | { outcome: "not_clicked" };
 
-/** Clicks Request once; if a surge dialog appears, returns updated fare without accepting it. */
+export type TripVerification = {
+  has_active_ride: boolean;
+  status: string;
+  driver?: string;
+  vehicle?: string;
+  eta?: string;
+  page_url?: string;
+};
+
+/** After Request click, poll m.uber.com for a real active trip (not just a local request_id). */
+export async function verifyActiveTripAfterRequest(
+  page: Page,
+  timeoutMs = 20000
+): Promise<TripVerification> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    await dismissBlockingModals(page);
+    if (await isSurgeDialogVisible(page)) {
+      await page.waitForTimeout(1200);
+      continue;
+    }
+    let trip = await scrapeTripStatus(page);
+    if (trip.has_active_ride) {
+      return {
+        has_active_ride: true,
+        status: trip.status || "active",
+        driver: trip.driver,
+        vehicle: trip.vehicle,
+        eta: trip.eta,
+        page_url: trip.page_url,
+      };
+    }
+    await navigateToActiveTrip(page);
+    trip = await scrapeTripStatus(page);
+    if (trip.has_active_ride) {
+      return {
+        has_active_ride: true,
+        status: trip.status || "active",
+        driver: trip.driver,
+        vehicle: trip.vehicle,
+        eta: trip.eta,
+        page_url: trip.page_url,
+      };
+    }
+    await page.waitForTimeout(1500);
+  }
+  const last = await scrapeTripStatus(page);
+  return {
+    has_active_ride: false,
+    status: last.status || "no_active_ride",
+    page_url: last.page_url,
+  };
+}
+
+/** Clicks Request {product}, runs airport/drop wizard, detects surge before accepting. */
 export async function probeRequestForSurgeUpdate(
   page: Page,
   originalEstimateCents: number,
-  fallbackFareText: string
-): Promise<RequestProbeResult> {
+  fallbackFareText: string,
+  productLabel = ""
+): Promise<RequestProbeResult & { request_button_text?: string }> {
   await dismissBlockingModals(page);
-  if (!(await clickPrimaryRideAction(page))) {
+
+  if (page.url().includes("/go/drop")) {
+    await confirmDropoffAndReturnToProducts(page);
+    await page.waitForTimeout(1000);
+  }
+
+  let label = (await readSelectedRideLabel(page)) || productLabel;
+  const wantToken = normalizeProductLabel(productLabel).split(/\s+/)[0];
+  if (
+    wantToken.length >= 2 &&
+    label &&
+    !label.toLowerCase().includes(wantToken.toLowerCase())
+  ) {
+    label = productLabel;
+  }
+  const click = await clickRequestRideButton(page, label);
+  if (!click.clicked) {
     return { outcome: "not_clicked" };
   }
   await page.waitForTimeout(2000);
 
-  if (await isSurgeDialogVisible(page)) {
+  if (page.url().includes("product-selection") && (await isSurgeDialogVisible(page))) {
+    const updated = await readSurgeDialogFare(page);
+    const updatedCents =
+      updated.cents > 0 ? updated.cents : originalEstimateCents;
+    return {
+      outcome: "fare_updated",
+      original_estimate_cents: originalEstimateCents,
+      updated_price_cents: updatedCents,
+      updated_fare_text: updated.fare_text || fallbackFareText,
+      surge_multiplier: Math.max(updated.multiplier, await detectPageSurge(page)),
+      dialog_text: updated.dialog_text,
+    };
+  }
+
+  const wizard = await completeBookingWizardAfterRequest(page);
+  if (wizard.blocked_reason === "surge_dialog") {
     const updated = await readSurgeDialogFare(page);
     const updatedCents =
       updated.cents > 0 ? updated.cents : originalEstimateCents;
@@ -398,6 +832,9 @@ export async function probeRequestForSurgeUpdate(
     price_cents: cents,
     fare_text: postFare || fallbackFareText,
     surge_multiplier: await detectPageSurge(page),
+    request_button_text: click.button_text,
+    wizard_steps: wizard.steps,
+    wizard_blocked: wizard.blocked_reason,
   };
 }
 
@@ -412,18 +849,22 @@ export async function acceptSurgeAndConfirmRide(page: Page): Promise<{
   const dismissed = await dismissBlockingModals(page);
   let surge = await detectPageSurge(page);
 
+  const productLabel = await readSelectedRideLabel(page);
+
   if (await isSurgeDialogVisible(page)) {
     dismissed.push(...(await dismissBlockingModals(page)));
     surge = Math.max(surge, await detectPageSurge(page));
-  } else if (!(await clickPrimaryRideAction(page))) {
-    return { clicked: false, surge_multiplier: surge, dismissed, fare_text: "", price_cents: 0 };
-  } else {
-    await page.waitForTimeout(1500);
-    if (await isSurgeDialogVisible(page)) {
-      dismissed.push(...(await dismissBlockingModals(page)));
-      surge = Math.max(surge, await detectPageSurge(page));
-    }
   }
+
+  const requestClick = await clickRequestRideButton(page, productLabel);
+  if (!requestClick.clicked) {
+    return { clicked: false, surge_multiplier: surge, dismissed, fare_text: "", price_cents: 0 };
+  }
+
+  await page.waitForTimeout(1500);
+  dismissed.push(...(await dismissBlockingModals(page)));
+  surge = Math.max(surge, await detectPageSurge(page));
+  await completeBookingWizardAfterRequest(page);
 
   const fareText = await page.evaluate(() => {
     const priceEl = document.querySelector(
@@ -441,45 +882,165 @@ export async function acceptSurgeAndConfirmRide(page: Page): Promise<{
   };
 }
 
-export async function navigateToActiveTrip(page: Page): Promise<void> {
+async function hasCancelControl(page: Page): Promise<boolean> {
+  const candidates = [
+    page.getByRole("button", { name: /cancel\s*(trip|ride)?/i }),
+    page.getByRole("link", { name: /cancel\s*(trip|ride)/i }),
+    page.getByText(/cancel\s*(trip|ride)/i),
+    page.locator('[data-testid*="cancel" i], [aria-label*="Cancel" i]'),
+  ];
+  for (const loc of candidates) {
+    if (await loc.first().isVisible({ timeout: 1200 }).catch(() => false)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function openActiveTripFromHome(page: Page): Promise<boolean> {
+  const bottomTrip = page
+    .locator(
+      '[data-testid*="active-trip"], [data-testid*="trip-banner"], [class*="TripBanner"], [class*="ActiveTrip"], [class*="tripBar"]'
+    )
+    .first();
+  if (await bottomTrip.isVisible({ timeout: 3000 }).catch(() => false)) {
+    await bottomTrip.click();
+    await page.waitForTimeout(2500);
+    return true;
+  }
+
+  const track = page
+    .getByRole("link", { name: /track|your ride|view (trip|ride)/i })
+    .or(page.locator('a[href*="on-trip"], a[href*="/status"]'))
+    .first();
+  if (await track.isVisible({ timeout: 3000 }).catch(() => false)) {
+    await track.click();
+    await page.waitForTimeout(2500);
+    return true;
+  }
+  return false;
+}
+
+export async function navigateToActiveTrip(page: Page): Promise<boolean> {
   const navTimeout = navigationTimeoutMs();
+  const directUrls = [
+    "https://m.uber.com/go/on-trip",
+    "https://m.uber.com/go/status",
+  ];
+
+  for (const url of directUrls) {
+    await page.goto(url, { waitUntil: "domcontentloaded", timeout: navTimeout });
+    await page.waitForTimeout(2500);
+    await dismissBlockingModals(page);
+    if (await hasCancelControl(page)) {
+      return true;
+    }
+  }
+
   await page.goto("https://m.uber.com/go/home", {
     waitUntil: "domcontentloaded",
     timeout: navTimeout,
   });
   await page.waitForTimeout(2500);
   await dismissBlockingModals(page);
-
-  const activeTripLink = page
-    .locator(
-      'a:has-text("Your ride"), a:has-text("Track"), [data-testid*="active-trip"], [class*="ActiveTrip"]'
-    )
-    .first();
-  if (await activeTripLink.isVisible({ timeout: 4000 }).catch(() => false)) {
-    await activeTripLink.click();
-    await page.waitForTimeout(2500);
-    return;
+  if (await openActiveTripFromHome(page) && (await hasCancelControl(page))) {
+    return true;
   }
 
-  const activity = page.getByRole("link", { name: /activity/i }).first();
-  if (await activity.isVisible({ timeout: 3000 }).catch(() => false)) {
-    await activity.click();
-    await page.waitForTimeout(2500);
-    return;
-  }
-
+  // Stay on m.uber.com — do not use ReceiptActivity (it opens riders.uber.com/trips).
   await page.goto("https://m.uber.com/go/activity", {
     waitUntil: "domcontentloaded",
     timeout: navTimeout,
   });
   await page.waitForTimeout(2500);
+  await dismissBlockingModals(page);
+
+  const ongoing = page
+    .getByText(
+      /in progress|finding your driver|driver is on the way|driver on the way|arriving|en route|matched with/i
+    )
+    .first();
+  if (await ongoing.isVisible({ timeout: 3000 }).catch(() => false)) {
+    const row = ongoing.locator("xpath=ancestor::*[self::a or self::button or @role='button'][1]").first();
+    if (await row.isVisible({ timeout: 1000 }).catch(() => false)) {
+      await row.click();
+      await page.waitForTimeout(2500);
+      if (await hasCancelControl(page)) {
+        return true;
+      }
+    }
+  }
 
   const tripCard = page
     .locator('[data-testid*="trip"], [class*="TripCard"], [class*="trip-card"]')
     .first();
   if (await tripCard.isVisible({ timeout: 3000 }).catch(() => false)) {
     await tripCard.click();
-    await page.waitForTimeout(2000);
+    await page.waitForTimeout(2500);
+  }
+
+  return hasCancelControl(page);
+}
+
+async function clickCancelRideControl(page: Page): Promise<boolean> {
+  const direct = [
+    () => page.getByRole("button", { name: /^cancel ride$/i }),
+    () => page.getByRole("button", { name: /cancel\s*(trip|ride)/i }),
+    () => page.getByRole("link", { name: /cancel\s*(trip|ride)/i }),
+    () => page.getByText(/cancel\s*(trip|ride)/i),
+    () => page.locator('[data-testid*="cancel" i]'),
+    () => page.locator('[aria-label*="Cancel" i]'),
+    () => page.locator('button:has-text("Cancel")'),
+  ];
+  for (const make of direct) {
+    const target = make().first();
+    if (await target.isVisible({ timeout: 2000 }).catch(() => false)) {
+      await target.click({ timeout: 5000 });
+      return true;
+    }
+  }
+
+  const menu = page
+    .getByRole("button", { name: /more|options|menu/i })
+    .or(
+      page.locator(
+        '[aria-label*="More" i], [aria-label*="Options" i], [data-testid*="overflow" i], [data-testid*="menu" i]'
+      )
+    )
+    .first();
+  if (await menu.isVisible({ timeout: 2500 }).catch(() => false)) {
+    await menu.click();
+    await page.waitForTimeout(1000);
+    const item = page
+      .getByRole("menuitem", { name: /cancel/i })
+      .or(page.getByRole("button", { name: /cancel/i }))
+      .or(page.getByText(/cancel\s*(trip|ride)/i))
+      .first();
+    if (await item.isVisible({ timeout: 3000 }).catch(() => false)) {
+      await item.click();
+      return true;
+    }
+  }
+  return false;
+}
+
+async function confirmCancelRide(page: Page): Promise<void> {
+  await dismissBlockingModals(page);
+  const confirm = [
+    page.getByRole("button", { name: /yes,?\s*cancel/i }),
+    page.getByRole("button", { name: /confirm\s*cancel/i }),
+    page.getByRole("button", { name: /^cancel\s+(trip|ride)$/i }),
+    page.locator('[data-testid*="confirm-cancel" i]'),
+    page.getByRole("button", { name: /^cancel$/i }),
+  ];
+  for (const loc of confirm) {
+    const target = loc.first();
+    if (await target.isVisible({ timeout: 3000 }).catch(() => false)) {
+      await target.click({ timeout: 5000 });
+      await page.waitForTimeout(1500);
+      await dismissBlockingModals(page);
+      return;
+    }
   }
 }
 
@@ -540,11 +1101,15 @@ export async function scrapeTripStatus(page: Page): Promise<TripStatusSnapshot> 
     ]);
 
     const body = document.body.textContent ?? "";
+    const pageUrl = location.href;
+    const onTripUrl = /\/go\/(on-trip|status)/i.test(pageUrl);
     const activeMarkers =
-      /finding your driver|driver is on the way|arriving|en route|your ride|trip in progress|pickup in/i.test(
+      onTripUrl &&
+      /finding your driver|driver is on the way|driver on the way|arriving|en route|trip in progress|matched with/i.test(
         body
       );
 
+    const bodyText = document.body.textContent ?? "";
     return {
       statusMessage,
       driver,
@@ -552,7 +1117,9 @@ export async function scrapeTripStatus(page: Page): Promise<TripStatusSnapshot> 
       eta,
       priceText,
       activeMarkers,
-      pageUrl: location.href,
+      onTripUrl,
+      pageUrl,
+      bodyHasRupee: bodyText.includes("₹"),
     };
   });
 
@@ -561,16 +1128,21 @@ export async function scrapeTripStatus(page: Page): Promise<TripStatusSnapshot> 
     (raw.activeMarkers ? "active" : "") ||
     (raw.driver ? "driver_assigned" : "no_active_ride");
 
+  const hasExplicit =
+    Boolean(raw.statusMessage?.trim()) ||
+    Boolean(raw.driver?.trim()) ||
+    raw.onTripUrl;
+
   return {
     has_active_ride: Boolean(
-      raw.activeMarkers || raw.driver || raw.statusMessage
+      hasExplicit && (raw.activeMarkers || raw.driver || raw.statusMessage)
     ),
     status,
     driver: raw.driver,
     vehicle: raw.vehicle,
     eta: raw.eta,
     price_cents: parseFareCents(raw.priceText),
-    currency: raw.priceText.includes("₹") ? "INR" : "USD",
+    currency: raw.priceText.includes("₹") || raw.bodyHasRupee ? "INR" : "USD",
     page_url: raw.pageUrl,
   };
 }
@@ -579,35 +1151,35 @@ export async function cancelActiveRide(page: Page): Promise<{
   cancelled: boolean;
   message: string;
 }> {
-  await navigateToActiveTrip(page);
-
-  const cancelBtn = page
-    .locator(
-      'button:has-text("Cancel"), [data-testid="cancel-button"], [class*="CancelButton"], [aria-label*="Cancel ride" i]'
-    )
-    .first();
-
-  if (!(await cancelBtn.isVisible({ timeout: 8000 }).catch(() => false))) {
+  const onTrip = await navigateToActiveTrip(page);
+  if (!onTrip) {
     return {
       cancelled: false,
-      message: "No active ride to cancel, or cancel control was not found on m.uber.com",
+      message:
+        "No active ride to cancel, or cancel control was not found on m.uber.com (checked /go/on-trip, /go/status, home banner, and activity).",
     };
   }
 
-  await cancelBtn.click();
+  if (!(await clickCancelRideControl(page))) {
+    return {
+      cancelled: false,
+      message:
+        "Active trip screen opened but no Cancel control was found (tried buttons, links, and overflow menu).",
+    };
+  }
+
   await page.waitForTimeout(1500);
   await dismissBlockingModals(page);
+  await confirmCancelRide(page);
+  await page.waitForTimeout(2000);
 
-  const confirmBtn = page
-    .locator(
-      'button:has-text("Cancel ride"), button:has-text("Confirm cancel"), button:has-text("Yes, cancel"), [data-testid="confirm-cancel"]'
-    )
-    .first();
-
-  if (await confirmBtn.isVisible({ timeout: 5000 }).catch(() => false)) {
-    await confirmBtn.click();
-    await page.waitForTimeout(2000);
-    await dismissBlockingModals(page);
+  const stillActive = await hasCancelControl(page);
+  if (stillActive) {
+    return {
+      cancelled: false,
+      message:
+        "Cancel was clicked but the trip still appears active — confirm step may need manual completion in the browser.",
+    };
   }
 
   return { cancelled: true, message: "Ride cancellation submitted on Uber web" };

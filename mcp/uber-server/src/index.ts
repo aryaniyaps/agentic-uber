@@ -23,7 +23,10 @@ import {
   scrapeFareCardsFromPage,
   scrapeTripStatus,
   selectRideProduct,
+  prepareProductSelectionForRequest,
   detectPageSurge,
+  verifyActiveTripAfterRequest,
+  waitForRideOptionRows,
 } from "./uber-web-flow.js";
 import {
   isLoggedIn,
@@ -621,7 +624,13 @@ async function handleGetFareEstimate(
 
     if (options.length === 0) {
       return err(
-        `Uber did not expose parseable fares for this route (${page.url()}). Try refining addresses or re-running login.`
+        `Uber did not expose parseable fares for this route (${page.url()}). No mock or placeholder fares are returned — run login, then set pickup/destination and retry.`
+      );
+    }
+    const priced = options.filter((o) => o.estimate_cents > 0);
+    if (priced.length === 0) {
+      return err(
+        `Scraped ride rows on ${page.url()} had no parseable prices. Refine addresses or retry after login.`
       );
     }
 
@@ -650,6 +659,44 @@ async function handleGetRideOptions(
   // get_ride_options uses the same flow as get_fare_estimate
   // but focuses on ride types. Reuse the fare estimate logic.
   return handleGetFareEstimate(pickupOverride, destinationOverride, headless);
+}
+
+function bookingRef(): string {
+  return `uber-web-${Date.now()}`;
+}
+
+async function finishBookingAfterRequestClick(
+  page: Page,
+  base: Record<string, unknown>,
+  requestButtonText?: string
+) {
+  const verified = await verifyActiveTripAfterRequest(page);
+  const payload: Record<string, unknown> = {
+    ...base,
+    request_button: requestButtonText ?? "",
+    verified_on_uber: verified.has_active_ride,
+    page_url: verified.page_url ?? page.url(),
+  };
+  if (verified.has_active_ride) {
+    return okJSON({
+      ...payload,
+      status: "booked",
+      request_id: bookingRef(),
+      trip_status: verified.status,
+      driver: verified.driver ?? "",
+      vehicle: verified.vehicle ?? "",
+      eta: verified.eta ?? "",
+      message:
+        "Ride confirmed on m.uber.com (active trip detected). request_id is an internal automation reference, not Uber's trip UUID.",
+    });
+  }
+  return okJSON({
+    ...payload,
+    status: "manual_action_required",
+    request_id: bookingRef(),
+    message:
+      "Request button was clicked but no active trip appeared on m.uber.com. Finish payment or confirmation in the browser (set headless=false or UBER_MCP_PERSIST_PAGE=true), then check Activity or ask for ride status.",
+  });
 }
 
 async function handleRequestRide(
@@ -691,7 +738,35 @@ async function handleRequestRide(
     await fillRouteOnUberWeb(page, pickup, destination);
     await page.waitForTimeout(2000);
 
-    await selectRideProduct(page, rideType, resolvedOptionId);
+    if (!(await waitForRideOptionRows(page))) {
+      return okJSON({
+        status: "manual_action_required",
+        ride_type: rideType,
+        option_id: resolvedOptionId,
+        pickup,
+        destination,
+        page_url: page.url(),
+        message:
+          "Ride options did not appear after Search. Retry or run with headless=false to complete the flow in the browser.",
+      });
+    }
+
+    const selection = await prepareProductSelectionForRequest(
+      page,
+      rideType,
+      resolvedOptionId
+    );
+    if (!selection.selected) {
+      return okJSON({
+        status: "manual_action_required",
+        ride_type: rideType,
+        option_id: resolvedOptionId,
+        pickup,
+        destination,
+        page_url: page.url(),
+        message: `Could not select ride option ${resolvedOptionId ?? rideType} on the fare list.`,
+      });
+    }
     await page.waitForTimeout(1000);
 
     const fareInfo = await page.evaluate(() => {
@@ -707,70 +782,64 @@ async function handleRequestRide(
     const currency = fareInfo.price.includes("₹") ? "INR" : "USD";
     const originalCents = parseFareCents(fareInfo.price);
 
+    const routeBase = {
+      ride_type: rideType,
+      option_id: resolvedOptionId,
+      product_label: selection.label,
+      pickup,
+      destination,
+      currency,
+      eta: fareInfo.eta,
+    };
+
     if (acceptSurge) {
       const accepted = await acceptSurgeAndConfirmRide(page);
       if (!accepted.clicked) {
         return okJSON({
           status: "manual_action_required",
-          ride_type: rideType,
-          option_id: resolvedOptionId,
-          pickup,
-          destination,
+          ...routeBase,
           page_url: page.url(),
           message:
-            "Could not accept surge and confirm the ride. Run headless=false to finish in the browser.",
+            `Could not click a product Request button (e.g. Request ${selection.label}). Run headless=false to finish in the browser.`,
         });
       }
       const priceCents = accepted.price_cents > 0 ? accepted.price_cents : originalCents;
-      return okJSON({
-        status: "requested",
-        request_id: `uber-web-${Date.now()}`,
-        ride_type: rideType,
-        option_id: resolvedOptionId,
-        pickup,
-        destination,
-        currency,
+      return finishBookingAfterRequestClick(page, {
+        ...routeBase,
         price_cents: priceCents,
         original_estimate_cents: originalCents,
         updated_price_cents: priceCents,
         surge_multiplier: accepted.surge_multiplier,
         surge_accepted: true,
-        eta: fareInfo.eta,
-        page_url: page.url(),
-        message: "Ride request submitted after surge re-confirmation.",
       });
     }
 
-    const probe = await probeRequestForSurgeUpdate(page, originalCents, fareInfo.price);
+    const probe = await probeRequestForSurgeUpdate(
+      page,
+      originalCents,
+      fareInfo.price,
+      selection.label
+    );
     if (probe.outcome === "not_clicked") {
       return okJSON({
         status: "manual_action_required",
-        ride_type: rideType,
-        option_id: resolvedOptionId,
-        pickup,
-        destination,
+        ...routeBase,
         estimated_fare: fareInfo.price,
-        eta: fareInfo.eta,
         page_url: page.url(),
         message:
-          "Could not locate Request/Confirm automatically. Run headless=false to finish in the browser.",
+          `Could not find Request button for "${selection.label}" (expected labels like Request ${selection.label} or Request Uber Go). Run headless=false to finish in the browser.`,
       });
     }
 
     if (probe.outcome === "fare_updated") {
       return okJSON({
         status: "fare_updated",
-        ride_type: rideType,
-        option_id: resolvedOptionId,
-        pickup,
-        destination,
-        currency,
+        ...routeBase,
         original_estimate_cents: probe.original_estimate_cents,
         updated_price_cents: probe.updated_price_cents,
         updated_fare_text: probe.updated_fare_text,
         surge_multiplier: probe.surge_multiplier,
         dialog_text: probe.dialog_text,
-        eta: fareInfo.eta,
         page_url: page.url(),
         message:
           "Fares increased due to surge. Tell the user the new price and get re-confirmation before calling request_ride with accept_surge=true.",
@@ -779,21 +848,39 @@ async function handleRequestRide(
       });
     }
 
+    if (probe.wizard_blocked === "payment_method_required") {
+      return okJSON({
+        status: "manual_action_required",
+        ...routeBase,
+        wizard_steps: probe.wizard_steps,
+        page_url: page.url(),
+        message:
+          "Uber requires a payment method on m.uber.com before this trip can be requested. Open the browser (headless=false), add a card, then retry request_ride.",
+      });
+    }
+
+    if (probe.wizard_blocked && probe.wizard_blocked !== "wizard_incomplete") {
+      return okJSON({
+        status: "manual_action_required",
+        ...routeBase,
+        wizard_steps: probe.wizard_steps,
+        wizard_blocked: probe.wizard_blocked,
+        page_url: page.url(),
+        message: `Booking did not complete on Uber: ${probe.wizard_blocked}. Finish remaining steps in the browser (headless=false).`,
+      });
+    }
+
     const priceCents = probe.price_cents > 0 ? probe.price_cents : originalCents;
-    return okJSON({
-      status: "requested",
-      request_id: `uber-web-${Date.now()}`,
-      ride_type: rideType,
-      option_id: resolvedOptionId,
-      pickup,
-      destination,
-      currency,
-      price_cents: priceCents,
-      surge_multiplier: probe.surge_multiplier,
-      eta: fareInfo.eta,
-      page_url: page.url(),
-      message: "Ride request submitted. Use get_ride_status to track the trip.",
-    });
+    return finishBookingAfterRequestClick(
+      page,
+      {
+        ...routeBase,
+        price_cents: priceCents,
+        surge_multiplier: probe.surge_multiplier,
+        wizard_steps: probe.wizard_steps,
+      },
+      probe.request_button_text
+    );
   }, headless);
 }
 

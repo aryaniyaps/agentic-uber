@@ -1,153 +1,225 @@
 # Agentic Uber
 
-Go ADK console agent for Uber ride booking (sandbox-first), with swappable `MarketplaceAdapter`, tool confirmation gates, and action logging.
+**Internship take-home:** an AI agent that books Uber rides end-to-end — discover options, compare prices, book, track, and cancel — with a swappable marketplace layer, tool-level confirmation gates, and a full audit trail.
 
-## LLM backends
+## What you’re reviewing
 
-Set `LLM_PROVIDER` in `.env` (see [`.env.example`](.env.example)):
+| Requirement | Where it lives |
+|-------------|----------------|
+| **Platform adapter** (swappable backend) | [`internal/adapters/adapter.go`](internal/adapters/adapter.go) — `MarketplaceAdapter`; wired via `MARKETPLACE` in [`internal/platform/registry.go`](internal/platform/registry.go). See [**1-page swap writeup**](MARKETPLACE_SWAP.md) (Lyft / Zocdoc). |
+| **Agent tools** on top of the adapter | [`internal/agent/toolset.go`](internal/agent/toolset.go) — `status`, `set_pickup`, `get_ride_options`, `request_ride`, `cancel_ride`, etc. |
+| **Confirmation gates** (no book without user yes) | ADK `toolconfirmation` on `request_ride` / `cancel_ride`; web UI text replies normalized in [`internal/sessionwrap/confirm_normalize.go`](internal/sessionwrap/confirm_normalize.go). |
+| **Action log** (requested → verified → executed / failed / denied) | Append-only JSONL per process start; see [Action log](#action-log) below. |
 
-| Provider | Use case | Key env vars |
-|----------|----------|--------------|
-| `opencode` (default) | [OpenCode Go](https://opencode.ai/docs/go/) | `OPENCODE_GO_API_KEY`, `LLM_MODEL=deepseek-v4-pro` |
-| `openai` | OpenAI API | `OPENAI_API_KEY`, `LLM_MODEL=gpt-4o-mini` |
-| `gemini` | Google AI / Gemini | `GOOGLE_API_KEY`, `LLM_MODEL=gemini-2.5-flash` |
+## Deliverables & where to find them
 
-Implementation: [`internal/model`](internal/model/factory.go) — `model.NewFromEnv(ctx)` returns ADK `model.LLM`.
+| Artifact | Location |
+|----------|----------|
+| **This repo** | Source + setup |
+| **1-page marketplace swap writeup** | [`MARKETPLACE_SWAP.md`](MARKETPLACE_SWAP.md) — what changes for Lyft vs Zocdoc, what breaks first in prod |
+| **Session transcripts** (demo chats) | [`docs/transcripts/`](docs/transcripts/) — export console/web conversations here |
+| **Run action logs** (tool audit trail) | [`logs/runs/*.jsonl`](logs/runs/) — one file per `console` / `web` start (override with `ACTION_LOG_DIR`) |
+| **Windows setup notes** | [`docs/windows-native.md`](docs/windows-native.md) |
+
+On startup the CLI prints the active log path, e.g. `action log: .../logs/runs/20260520T225737Z.jsonl (run_id=...)`. Use the `get_action_log` tool or `status` (`action_log_path`) during a session.
+
+## Tech stack
+
+- **Go 1.25** + [**Google ADK for Go**](https://adk.dev) — `LlmAgent`, ADK **console** / **web** launchers (`full.NewLauncher()`), in-memory sessions
+- **LLM** — pluggable via [`internal/model`](internal/model/factory.go): OpenCode (default), OpenAI, or Gemini (`LLM_PROVIDER` in `.env`)
+- **Geocoding** — Google Geocoding API (pickup/destination normalization)
+- **Playwright MCP** — local MCP server ([`mcp/uber-server`](mcp/uber-server/)) exposing browser tools (`login`, `get_ride_options`, `request_ride`, …); Go loads it via ADK `mcptoolset` when `MARKETPLACE=uber-browser`
+- **CloakBrowser** — Patchright’s bundled Chromium (not stock Chrome) for m.uber.com automation; installed with `npx patchright install chromium`
+- **Uber integration (default)** — `uber-browser` adapter orchestrates MCP + **m.uber.com** for real fares and booking
+- **Optional paths** — Uber Riders OAuth REST adapter (`MARKETPLACE=uber`), deeplink-only demo (`MARKETPLACE=deeplink`)
+
+## Key design decision: browser automation vs Riders OAuth API
+
+The take-home asks for real discover → compare → book → track → cancel. Uber’s **Riders REST API** needs an OAuth app, correct scopes, and (for production-like booking) **business approval** from an Uber point of contact. That wasn’t realistic on the internship timeline.
+
+**What we shipped instead:** `MARKETPLACE=uber-browser` — the agent uses the same surfaces a rider sees on **m.uber.com**, via Playwright MCP and **CloakBrowser** (Patchright’s anti-automation browser), not stock Chromium. That gives real fares and booking UI without waiting on API access.
+
+Tradeoffs we accepted:
+
+- **Brittle DOM** — selectors in `mcp/uber-server` break when Uber changes the mobile web UI (see writeup).
+- **Interactive login** — agent `login` tool opens CloakBrowser when needed; no passwords through tool calls. Optional CLI: `browser-auth`.
+- **Heavier setup** — Node build + CloakBrowser install (scripted on Windows).
+
+The **adapter interface** is still the swap point: a future `lyft` adapter could use Lyft’s API or another browser stack; see [`MARKETPLACE_SWAP.md`](MARKETPLACE_SWAP.md).
+
+`MARKETPLACE=uber` (Riders API) and `MARKETPLACE=deeplink` (no auth, deep links only) remain in the tree for comparison and reviewer fallback.
+
+---
+
+## Quick start (clone & run)
+
+### Prerequisites
+
+- **Go 1.25+**
+- **Node.js 18+** (for Playwright MCP when using `uber-browser`)
+- API keys in `.env`: LLM provider, `GOOGLE_MAPS_API_KEY` (or `GOOGLE_API_KEY`), and for browser mode `UBER_BROWSER_SESSION_KEY`
+
+### 1. Clone and configure
 
 ```bash
+git clone <your-repo-url>
+cd agentic-uber
 cp .env.example .env
-# edit LLM_PROVIDER and the matching API key
-go test ./internal/model/...
 ```
 
-Run the ADK console launcher:
+Edit `.env`:
+
+```env
+LLM_PROVIDER=opencode          # or openai | gemini
+OPENCODE_GO_API_KEY=...        # matching provider key
+GOOGLE_MAPS_API_KEY=...
+MARKETPLACE=uber-browser
+UBER_BROWSER_SESSION_KEY=...   # openssl rand -base64 32
+```
+
+### 2. Build (all platforms)
+
+```bash
+# Go agent
+make build
+
+# Playwright MCP + CloakBrowser (required for uber-browser)
+cd mcp/uber-server && npm ci && npx patchright install chromium && npm run build && cd ../..
+```
+
+**Windows (recommended for browser login):** one-shot setup writes CloakBrowser path into `.env` and builds the exe:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\windows-setup.ps1
+```
+
+Details: [`docs/windows-native.md`](docs/windows-native.md).
+
+### 3. Run the agent
+
+No separate auth step for `uber-browser` — start the agent and use the **`login`** tool (or ask in chat) when `status` reports unauthenticated. CloakBrowser opens for sign-in; cookies are reused on later runs.
+
+Optional health check:
+
+```bash
+go run ./cmd/agentic-uber doctor
+```
+
+**ADK console** (terminal chat):
 
 ```bash
 make run
-# or:
-go run ./cmd/agentic-uber console
+# or: ./bin/agentic-uber console
 ```
 
-OAuth and environment health checks:
+**ADK web UI** (browser chat + tool confirmations):
 
 ```bash
-go run ./cmd/agentic-uber auth
-go run ./cmd/agentic-uber browser-auth
-go run ./cmd/agentic-uber doctor
-go run ./cmd/agentic-uber web
+go run ./cmd/agentic-uber web -port 8080 webui api
+# Open http://localhost:8080/ui/
 ```
 
-Tool-auth safety boundary:
-- ADK `login` tool does not accept credentials.
-- For `MARKETPLACE=uber-browser`, authenticate with `go run ./cmd/agentic-uber browser-auth`.
-- For `MARKETPLACE=uber`, authenticate with `go run ./cmd/agentic-uber auth`.
-- Passwords must never be passed through tool calls.
+First-time browser path: run `status`, then `login` if needed, then `set_pickup` → `set_destination` → `get_ride_options`.
 
-`auth` and `console` automatically host the local OAuth callback endpoint at `http://127.0.0.1:8765/callback` (or your configured `UBER_REDIRECT_URI`) while running.
+### Reviewer fallback (no Uber login)
 
-Quick provider switches:
+If you only want to exercise the agent + tools without Uber session:
 
 ```bash
-# OpenCode Go (default)
-LLM_PROVIDER=opencode OPENCODE_GO_API_KEY=... go run ./cmd/agentic-uber console
+MARKETPLACE=deeplink go run ./cmd/agentic-uber console
+```
 
-# OpenAI
+This returns Uber deep links instead of live API/browser booking.
+
+---
+
+## Booking flow (agent tools)
+
+Typical `uber-browser` flow:
+
+1. `status` / `login` — session check
+2. `set_pickup` / `set_destination`
+3. `get_ride_options` — real m.uber.com fares
+4. User picks a product; agent states **final price** in chat
+5. `request_ride` — ADK confirmation gate (type **yes** in web UI)
+6. `get_ride_status` / `cancel_ride` as needed
+
+## Action log
+
+Each server or `web` process appends one **JSONL** file under `logs/runs/` (set `ACTION_LOG_DIR` to override).
+
+Phases include **requested**, **verified**, **executed**, **failed**, **denied**, and **fare_updated**, with `session_id` / `invocation_id` when using the web UI.
+
+Example line shape:
+
+```json
+{"run_id":"...","phase":"executed","action":"get_ride_options","details":{...}}
+```
+
+## LLM providers
+
+| Provider | Env |
+|----------|-----|
+| `opencode` (default) | `OPENCODE_GO_API_KEY`, `LLM_MODEL` (e.g. `deepseek-v4-pro`) |
+| `openai` | `OPENAI_API_KEY` |
+| `gemini` | `GOOGLE_API_KEY` |
+
+```bash
 LLM_PROVIDER=openai OPENAI_API_KEY=... go run ./cmd/agentic-uber console
-
-# Gemini
-LLM_PROVIDER=gemini GOOGLE_API_KEY=... go run ./cmd/agentic-uber console
 ```
 
-## Cursor agent skills
+## CLI reference
 
-Project skills live under `.agents/skills/` and `.cursor/skills/agentic-uber/`. Lock file: `skills-lock.json`.
+| Command | Purpose |
+|---------|---------|
+| `console` | ADK terminal UI |
+| `web -port 8080 webui api` | ADK web UI + API |
+| `browser-auth` | Optional: headful Uber login outside the agent (same session as `login` tool) |
+| `doctor` | Env / auth / MCP health check |
+| `auth` | Riders OAuth (`MARKETPLACE=uber` only) |
 
-Use `/agentic-uber` and `/google-adk` when implementing. Restart Cursor after cloning.
+**Safety:** the `login` tool does not accept credentials. Never pass passwords through tool calls. For `MARKETPLACE=uber`, use the `auth` subcommand instead of `login`.
 
-See [.cursor/plans/agentic_uber_system_a01e4d65.plan.md](.cursor/plans/agentic_uber_system_a01e4d65.plan.md) for the full system design.
+## Browser adapter env (summary)
 
-## Step-by-step flow
+Defaults in [`.env.example`](.env.example):
 
-1. `cp .env.example .env` and set `LLM_PROVIDER` + corresponding API key.
-2. Fill `UBER_CLIENT_ID` and `UBER_CLIENT_SECRET`.
-3. Set a Google geocoding key (`GOOGLE_MAPS_API_KEY` preferred; `GOOGLE_API_KEY` also works).
-4. Run `go run ./cmd/agentic-uber auth`, complete OAuth in the browser, and the callback is captured automatically.
-5. Run `go run ./cmd/agentic-uber doctor` (or use `MARKETPLACE=deeplink` fallback).
-6. Start `go run ./cmd/agentic-uber console` and interact normally.
-
-## Browser adapter (`MARKETPLACE=uber-browser`)
-
-Use this when Uber OAuth sandbox scopes are blocked for API-based booking.
-
-1. Set `MARKETPLACE=uber-browser`.
-2. Set `UBER_BROWSER_SESSION_KEY` to a base64-encoded AES key:
-   - `openssl rand -base64 32`
-3. Configure Browser Use Cloud MCP:
-   - `UBER_BROWSER_RUNTIME=playwright-mcp` (default) or `browser-use-cloud`
-   - Playwright MCP (recommended):
-     - `PLAYWRIGHT_MCP_COMMAND=node`
-     - `PLAYWRIGHT_MCP_ARGS="./mcp/uber-server/dist/index.js"`
-     - Optional `PLAYWRIGHT_MCP_EXECUTABLE_PATH=/usr/bin/chromium`
-     - Build once after clone: `npm install && npm run build` in `mcp/uber-server`
-   - Browser Use Cloud (fallback):
-     - `UBER_BROWSER_RUNTIME=browser-use-cloud`
-     - `BROWSER_USE_API_KEY=<your_browser_use_api_key>`
-     - Optional:
-       - `BROWSER_USE_MCP_ENDPOINT=https://api.browser-use.com/v3/mcp`
-       - `BROWSER_USE_MODEL=gpt-5.4-mini`
-   - ADK loads Playwright MCP tools through `mcptoolset` in `ride_agent` when `MARKETPLACE=uber-browser` and runtime is Playwright.
-4. Run `go run ./cmd/agentic-uber browser-auth`:
-   - it initializes a Browser Use session and prints a live URL
-   - complete Uber login in that live browser
-   - press Enter in the terminal to validate and persist encrypted browser session metadata
-5. Run `go run ./cmd/agentic-uber doctor` and then test using ADK web interface:
-   - `go run ./cmd/agentic-uber web`
-   - open `http://localhost:8000`
-
-Default browser adapter env values are listed in [`.env.example`](.env.example):
-- `UBER_BROWSER_SESSION_FILE=data/uber_browser_session.json.enc`
-<<<<<<< HEAD
-- `UBER_BROWSER_TIMEOUT_MS=45000`
-=======
-- `UBER_BROWSER_TIMEOUT_MS=90000` (non-login MCP tools)
-- `UBER_BROWSER_LOGIN_TIMEOUT_MS=240000` (must exceed login wait + browser startup)
-- `UBER_BROWSER_LOGIN_WAIT_SECONDS=180`
->>>>>>> 7f76eba (Improve Windows browser auth and m.uber.com ride selectors for real fares.)
-- `UBER_BROWSER_LOGIN_URL=https://m.uber.com/go/home`
-- `UBER_BROWSER_MAX_RETRIES=2`
 - `UBER_BROWSER_RUNTIME=playwright-mcp`
-- `PLAYWRIGHT_MCP_COMMAND=node`
 - `PLAYWRIGHT_MCP_ARGS=./mcp/uber-server/dist/index.js`
-- `PLAYWRIGHT_MCP_EXECUTABLE_PATH=/usr/bin/chromium`
-- `BROWSER_USE_MCP_ENDPOINT=https://api.browser-use.com/v3/mcp`
+- `UBER_BROWSER_TIMEOUT_MS=90000` (MCP tools)
+- `UBER_BROWSER_LOGIN_TIMEOUT_MS=240000` (login; must exceed `UBER_BROWSER_LOGIN_WAIT_SECONDS`, default 180)
+- `UBER_BROWSER_LOGIN_URL=https://m.uber.com/go/home`
 
-In the ADK flow, use route-state tools in this order:
-1. `status` / `login`
-2. `set_pickup`
-3. `set_destination`
-4. `get_fare_estimate` or `get_ride_options`
-5. `request_ride` (`confirm: false` preview, then `confirm: true`)
+Use **CloakBrowser** from Patchright — not system Chrome. Leave `PLAYWRIGHT_MCP_EXECUTABLE_PATH` unset unless pointing at the path printed by `npx patchright install chromium`.
 
-## ADK web interface
+## Project layout
 
-Use the ADK web interface for manual agent testing (development only):
+```text
+cmd/agentic-uber/     CLI entry (console, web, auth, doctor)
+internal/
+  adapters/           MarketplaceAdapter implementations
+  agent/              ADK LlmAgent + function tools
+  booking/            Orchestration + action log wiring
+  platform/           MARKETPLACE registry
+mcp/uber-server/      Playwright MCP (m.uber.com flows)
+logs/runs/            Per-run JSONL audit files
+docs/transcripts/     Demo session transcripts (for reviewers)
+MARKETPLACE_SWAP.md   1-page adapter swap analysis
+```
+
+## Tests
 
 ```bash
-go run ./cmd/agentic-uber web
+go test ./...
 ```
 
-Then open `http://localhost:8000` and test the `ride_agent` flow there.
-Reference: [ADK web interface docs](https://adk.dev/runtime/web-interface/).
+For a clean env (avoids leaked `.env` in tests):
 
-## Uber sandbox OAuth flow
+```bash
+env -i HOME="$HOME" PATH="$PATH" GOPATH="$GOPATH" GOROOT="$(go env GOROOT)" GOTOOLCHAIN="$(go env GOTOOLCHAIN)" go test ./...
+```
 
-When `UBER_ENVIRONMENT=sandbox`, `auth` now uses:
+## Further reading
 
-- authorize: `https://sandbox-login.uber.com/oauth/v2/authorize`
-- token: `https://sandbox-login.uber.com/oauth/v2/token`
-
-For production (`UBER_ENVIRONMENT=production`), it uses `https://login.uber.com/...`.
-
-Scopes should be space-delimited (for example: `profile request offline_access`), and redirect URI must exactly match dashboard + `.env`:
-
-`http://127.0.0.1:8765/callback`
+- [MARKETPLACE_SWAP.md](MARKETPLACE_SWAP.md) — plugging in Lyft or Zocdoc
+- [AGENTS.md](AGENTS.md) — contributor / Cursor notes

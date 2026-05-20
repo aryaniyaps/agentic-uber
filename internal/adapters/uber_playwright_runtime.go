@@ -219,8 +219,12 @@ func (r *uberPlaywrightRuntime) CreateBooking(ctx context.Context, optionID stri
 		return browserRuntimeResult{}, err
 	}
 	result := extractOutputMap(out)
-	if strings.EqualFold(stringFromAny(result["status"]), "fare_updated") {
+	status := stringFromAny(result["status"])
+	if strings.EqualFold(status, "fare_updated") {
 		return browserRuntimeResult{}, surgeReconfirmationFromMap(optionID, result)
+	}
+	if err := ValidateRealBookingResult(status, stringFromAny(result["message"])); err != nil {
+		return browserRuntimeResult{}, err
 	}
 	bookingID := stringCoalesce(
 		stringFromAny(result["request_id"]),
@@ -271,8 +275,9 @@ func (r *uberPlaywrightRuntime) GetBooking(ctx context.Context, bookingID string
 func (r *uberPlaywrightRuntime) CancelBooking(ctx context.Context, bookingID string, reason string, session auth.BrowserSessionArtifacts) (browserRuntimeResult, error) {
 	metadata := metadataFromArtifacts(&session)
 	out, err := r.client.callToolMap(ctx, "cancel_ride", map[string]any{
-		"confirm": true,
-		"reason":  reason,
+		"confirm":  true,
+		"reason":   reason,
+		"headless": false,
 	})
 	if err != nil {
 		return browserRuntimeResult{}, err

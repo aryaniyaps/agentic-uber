@@ -10,8 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
-
 	"github.com/aryaniyaps/agentic-uber/internal/auth"
 	"github.com/aryaniyaps/agentic-uber/internal/debuglog"
 	"github.com/aryaniyaps/agentic-uber/internal/domain"
@@ -204,14 +202,20 @@ func (a *UberBrowserAdapter) ListOptions(ctx context.Context, pickup, dropoff do
 	options := make([]domain.RideOption, 0, len(res.Options))
 	for _, opt := range res.Options {
 		id := strings.TrimSpace(opt.ID)
+		if IsMockOptionID(id) || isPreviewRideOption(id, opt.ProductName) || isDelegatedProduct(opt.ProductName) {
+			continue
+		}
 		if id == "" {
-			id = "uber-browser-" + uuid.NewString()
+			continue
 		}
 		estimateCents := opt.EstimateCents
 		if estimateCents <= 0 && strings.TrimSpace(opt.FareText) != "" {
 			if parsed, ok := parseFareCents(opt.FareText); ok {
 				estimateCents = parsed
 			}
+		}
+		if estimateCents <= 0 && strings.TrimSpace(opt.FareText) == "" {
+			continue
 		}
 		options = append(options, domain.RideOption{
 			ID:              id,
@@ -225,8 +229,8 @@ func (a *UberBrowserAdapter) ListOptions(ctx context.Context, pickup, dropoff do
 			RequestedAt:     time.Now().UTC(),
 		})
 	}
-	if len(options) == 0 {
-		return nil, errors.New("uber-browser: no ride options returned from browser runtime")
+	if err := ValidateRealRideOptions(options); err != nil {
+		return nil, err
 	}
 	return options, nil
 }
@@ -246,6 +250,9 @@ func (a *UberBrowserAdapter) CreateBooking(ctx context.Context, opt domain.RideO
 	}
 	if res.Booking == nil {
 		return domain.Booking{}, errors.New("uber-browser: booking result missing payload")
+	}
+	if err := ValidateRealBookingResult(res.Booking.Status, ""); err != nil {
+		return domain.Booking{}, err
 	}
 	if res.Artifacts != nil {
 		_ = a.sessionStore.Save(auth.BrowserSession{
