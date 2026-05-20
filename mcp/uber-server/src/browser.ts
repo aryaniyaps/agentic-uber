@@ -1,3 +1,4 @@
+import { existsSync, realpathSync } from "node:fs";
 import { chromium, Browser, BrowserContext, Page } from "patchright";
 import { loadCookies, saveCookies } from "./session.js";
 
@@ -43,12 +44,30 @@ const STEALTH_INIT_SCRIPT = `
 let browserInstance: Browser | null = null;
 let contextInstance: BrowserContext | null = null;
 
+function cloakBrowserExecutablePath(): string | undefined {
+  const configured = process.env.PLAYWRIGHT_MCP_EXECUTABLE_PATH?.trim();
+  if (!configured) return undefined;
+
+  if (!existsSync(configured)) {
+    throw new Error(`PLAYWRIGHT_MCP_EXECUTABLE_PATH does not exist: ${configured}`);
+  }
+
+  const realConfigured = realpathSync(configured);
+  const realCloakBrowser = realpathSync(chromium.executablePath());
+  if (realConfigured !== realCloakBrowser) {
+    throw new Error(
+      `PLAYWRIGHT_MCP_EXECUTABLE_PATH must point to CloakBrowser: ${realCloakBrowser}`
+    );
+  }
+  return realConfigured;
+}
+
 export async function getBrowserContext(headless = true): Promise<BrowserContext> {
   if (contextInstance) return contextInstance;
 
   browserInstance = await chromium.launch({
     headless,
-    executablePath: process.env.PLAYWRIGHT_MCP_EXECUTABLE_PATH || undefined,
+    executablePath: cloakBrowserExecutablePath(),
     args: [
       "--no-sandbox",
       "--disable-blink-features=AutomationControlled",
