@@ -638,9 +638,15 @@ func decodeToolResultMap(res *mcp.CallToolResult) (map[string]any, error) {
 func mcpTextContent(res *mcp.CallToolResult) string {
 	var lines []string
 	for _, content := range res.Content {
-		text, ok := content.(*mcp.TextContent)
-		if ok && strings.TrimSpace(text.Text) != "" {
-			lines = append(lines, text.Text)
+		switch typed := content.(type) {
+		case *mcp.TextContent:
+			if strings.TrimSpace(typed.Text) != "" {
+				lines = append(lines, typed.Text)
+			}
+		case mcp.TextContent:
+			if strings.TrimSpace(typed.Text) != "" {
+				lines = append(lines, typed.Text)
+			}
 		}
 	}
 	return strings.Join(lines, "\n")
