@@ -15,6 +15,11 @@ See [README.md](README.md) for full setup and usage.
 | Run (web UI) | `MARKETPLACE=deeplink ./bin/agentic-uber web -port 8080 webui api` |
 | Doctor | `./bin/agentic-uber doctor` |
 
+### Browser automation
+
+- **CloakBrowser required:** Uber browser flows must use Patchright's bundled CloakBrowser, not stock Chromium/Chrome. Install and build it with `cd mcp/uber-server && npm ci && npx patchright install chromium && npm run build`.
+- **Executable path:** Leave `PLAYWRIGHT_MCP_EXECUTABLE_PATH` unset unless it points to the Patchright CloakBrowser path from `node -e 'const { chromium } = require("patchright"); console.log(chromium.executablePath())'`.
+
 ### Gotchas
 
 - **Env var leakage in tests:** Injected secrets (e.g. `LLM_MODEL`, `LLM_BASE_URL`, `MARKETPLACE`) leak into unit tests that use `t.Setenv` but don't clear every relevant variable. Run tests with a clean env to avoid false failures: `env -i HOME="$HOME" PATH="$PATH" GOPATH="$GOPATH" GOROOT="$(go env GOROOT)" GOTOOLCHAIN="$(go env GOTOOLCHAIN)" go test ./...`
