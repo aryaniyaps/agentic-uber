@@ -10,6 +10,7 @@ import {
   withPage,
   saveSessionCookies,
   navigationTimeoutMs,
+  bookingTimeoutMs,
   closeBrowser,
 } from "./browser.js";
 import {
@@ -670,7 +671,7 @@ async function finishBookingAfterRequestClick(
   base: Record<string, unknown>,
   requestButtonText?: string
 ) {
-  const verified = await verifyActiveTripAfterRequest(page);
+  const verified = await verifyActiveTripAfterRequest(page, bookingTimeoutMs());
   const payload: Record<string, unknown> = {
     ...base,
     request_button: requestButtonText ?? "",

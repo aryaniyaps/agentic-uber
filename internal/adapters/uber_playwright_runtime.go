@@ -36,13 +36,20 @@ func newUberPlaywrightRuntime(cfg uberBrowserRuntimeConfig) (*uberPlaywrightRunt
 	if loginTimeout <= 0 {
 		loginTimeout = 4 * time.Minute
 	}
+	bookingTimeout := cfg.BookingTimeout
+	if bookingTimeout <= 0 {
+		bookingTimeout = 5 * time.Minute
+	}
 	client, err := newPlaywrightMCPClient(playwrightMCPConfig{
-		Command:      command,
-		Args:         args,
-		Timeout:      cfg.Timeout,
-		LoginTimeout: loginTimeout,
+		Command:         command,
+		Args:            args,
+		Timeout:         cfg.Timeout,
+		BookingTimeout:  bookingTimeout,
+		LoginTimeout:    loginTimeout,
 		Env: map[string]string{
 			"PLAYWRIGHT_MCP_EXECUTABLE_PATH": strings.TrimSpace(cfg.Executable),
+			"PLAYWRIGHT_BOOKING_TIMEOUT_MS":  fmt.Sprintf("%d", bookingTimeout.Milliseconds()),
+			"UBER_BROWSER_BOOKING_TIMEOUT_MS": fmt.Sprintf("%d", bookingTimeout.Milliseconds()),
 		},
 	})
 	if err != nil {
@@ -181,10 +188,10 @@ func (r *uberPlaywrightRuntime) ListOptions(ctx context.Context, pickupQuery, dr
 	var out map[string]any
 	var err error
 	for attempt := 0; attempt <= r.maxRetries; attempt++ {
-		out, err = r.client.callToolMap(ctx, "get_ride_options", map[string]any{
+		out, err = r.client.callToolMapWithTimeout(ctx, "get_ride_options", map[string]any{
 			"pickup":      pickupQuery,
 			"destination": dropoffQuery,
-		})
+		}, r.client.bookingTimeout)
 		if err == nil {
 			break
 		}
@@ -210,11 +217,11 @@ func (r *uberPlaywrightRuntime) ListOptions(ctx context.Context, pickupQuery, dr
 
 func (r *uberPlaywrightRuntime) CreateBooking(ctx context.Context, optionID string, session auth.BrowserSessionArtifacts, acceptSurge bool) (browserRuntimeResult, error) {
 	metadata := metadataFromArtifacts(&session)
-	out, err := r.client.callToolMap(ctx, "request_ride", map[string]any{
+	out, err := r.client.callToolMapWithTimeout(ctx, "request_ride", map[string]any{
 		"option_id":    optionID,
 		"confirm":      true,
 		"accept_surge": acceptSurge,
-	})
+	}, r.client.bookingTimeout)
 	if err != nil {
 		return browserRuntimeResult{}, err
 	}
@@ -310,19 +317,21 @@ func isAuthenticated(payload map[string]any) bool {
 }
 
 type playwrightMCPConfig struct {
-	Command      string
-	Args         []string
-	Timeout      time.Duration
-	LoginTimeout time.Duration
-	Env          map[string]string
+	Command         string
+	Args            []string
+	Timeout         time.Duration
+	BookingTimeout  time.Duration
+	LoginTimeout    time.Duration
+	Env             map[string]string
 }
 
 type playwrightMCPClient struct {
-	command      string
-	args         []string
-	timeout      time.Duration
-	loginTimeout time.Duration
-	env          map[string]string
+	command         string
+	args            []string
+	timeout         time.Duration
+	bookingTimeout  time.Duration
+	loginTimeout    time.Duration
+	env             map[string]string
 
 	mu      sync.Mutex
 	client  *mcp.Client
@@ -338,16 +347,21 @@ func newPlaywrightMCPClient(cfg playwrightMCPConfig) (*playwrightMCPClient, erro
 	if timeout <= 0 {
 		timeout = 90 * time.Second
 	}
+	bookingTimeout := cfg.BookingTimeout
+	if bookingTimeout <= 0 {
+		bookingTimeout = 5 * time.Minute
+	}
 	loginTimeout := cfg.LoginTimeout
 	if loginTimeout <= 0 {
 		loginTimeout = 4 * time.Minute
 	}
 	return &playwrightMCPClient{
-		command:      command,
-		args:         cfg.Args,
-		timeout:      timeout,
-		loginTimeout: loginTimeout,
-		env:          cfg.Env,
+		command:         command,
+		args:            cfg.Args,
+		timeout:         timeout,
+		bookingTimeout:  bookingTimeout,
+		loginTimeout:    loginTimeout,
+		env:             cfg.Env,
 		client: mcp.NewClient(
 			&mcp.Implementation{Name: "agentic-uber-playwright-client", Version: "1.0.0"},
 			nil,

@@ -50,11 +50,12 @@ type browserRuntimeResult struct {
 }
 
 type uberBrowserRuntimeConfig struct {
-	Provider     string
-	LoginURL     string
-	Timeout      time.Duration
-	LoginTimeout time.Duration
-	MaxRetries   int
+	Provider        string
+	LoginURL        string
+	Timeout         time.Duration
+	BookingTimeout  time.Duration
+	LoginTimeout    time.Duration
+	MaxRetries      int
 	Endpoint    string
 	APIKey      string
 	Model       string

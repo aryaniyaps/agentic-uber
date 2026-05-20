@@ -31,6 +31,7 @@ $defaults = @{
     PLAYWRIGHT_MCP_COMMAND = "node"
     PLAYWRIGHT_MCP_ARGS = ".\mcp\uber-server\dist\index.js"
     UBER_BROWSER_TIMEOUT_MS = "90000"
+    UBER_BROWSER_BOOKING_TIMEOUT_MS = "300000"
     UBER_BROWSER_LOGIN_TIMEOUT_MS = "240000"
     UBER_BROWSER_LOGIN_WAIT_SECONDS = "180"
 }
@@ -50,11 +51,17 @@ if (-not (Test-Path $exe)) {
     go build -o $exe .\cmd\agentic-uber
 }
 
-# Login can run several minutes; default ADK SSE/write timeouts (15s/120s) abort the UI stream.
+# SSE/write timeouts must cover long request_ride / get_ride_options browser runs (up to 5 min).
 $sseTimeout = "5m"
+$bookingMs = [Environment]::GetEnvironmentVariable("UBER_BROWSER_BOOKING_TIMEOUT_MS")
+if (-not $bookingMs) { $bookingMs = "300000" }
 $loginMs = [Environment]::GetEnvironmentVariable("UBER_BROWSER_LOGIN_TIMEOUT_MS")
+$maxMs = [int]$bookingMs
 if ($loginMs) {
-    $sec = [math]::Max(300, [int]([math]::Ceiling([double]$loginMs / 1000) + 60))
+    $maxMs = [math]::Max($maxMs, [int]$loginMs)
+}
+if ($maxMs -gt 0) {
+    $sec = [math]::Max(300, [int]([math]::Ceiling([double]$maxMs / 1000) + 90))
     $sseTimeout = "${sec}s"
 }
 

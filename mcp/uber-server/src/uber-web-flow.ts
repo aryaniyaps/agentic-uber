@@ -1,5 +1,5 @@
 import { Page } from "patchright";
-import { navigationTimeoutMs } from "./browser.js";
+import { bookingTimeoutMs, navigationTimeoutMs } from "./browser.js";
 
 export class AddressNotFoundError extends Error {
   constructor(
@@ -274,20 +274,21 @@ export function requestButtonNamePatterns(productLabel: string): RegExp[] {
 }
 
 export async function waitForRideOptionRows(page: Page): Promise<boolean> {
+  const waitMs = Math.min(bookingTimeoutMs(), 90_000);
   if (page.url().includes("/product-selection")) {
     return true;
   }
   const chooseRide = page.getByText(/choose a ride/i).first();
-  if (await chooseRide.isVisible({ timeout: 12000 }).catch(() => false)) {
+  if (await chooseRide.isVisible({ timeout: waitMs }).catch(() => false)) {
     return true;
   }
   const requestCta = page.getByRole("button", { name: /^request\s+/i }).first();
-  if (await requestCta.isVisible({ timeout: 8000 }).catch(() => false)) {
+  if (await requestCta.isVisible({ timeout: waitMs }).catch(() => false)) {
     return true;
   }
   const radios = page.getByRole("radio");
   if ((await radios.count().catch(() => 0)) > 0) {
-    await radios.first().waitFor({ state: "visible", timeout: 8000 }).catch(() => undefined);
+    await radios.first().waitFor({ state: "visible", timeout: waitMs }).catch(() => undefined);
     return (await radios.count()) > 0;
   }
   const row = page
@@ -295,7 +296,7 @@ export async function waitForRideOptionRows(page: Page): Promise<boolean> {
       '[data-testid*="product"], [class*="ProductSelector"], [class*="RideOption"]'
     )
     .first();
-  return row.isVisible({ timeout: 8000 }).catch(() => false);
+  return row.isVisible({ timeout: waitMs }).catch(() => false);
 }
 
 /** Read label from sticky CTA e.g. "Request Share" (m.uber.com uses cards, not radios). */
@@ -481,10 +482,14 @@ export type BookingWizardResult = {
 /**
  * Steps after "Request {product}" on m.uber.com: pickup refinement (Next) → Confirm and request → optional drop Search.
  */
-export async function completeBookingWizardAfterRequest(page: Page): Promise<BookingWizardResult> {
+export async function completeBookingWizardAfterRequest(
+  page: Page,
+  timeoutMs = bookingTimeoutMs()
+): Promise<BookingWizardResult> {
   const steps: string[] = [];
+  const deadline = Date.now() + timeoutMs;
 
-  for (let round = 0; round < 10; round++) {
+  while (Date.now() < deadline) {
     await dismissBlockingModals(page);
     const url = page.url();
 
@@ -575,7 +580,7 @@ export async function completeBookingWizardAfterRequest(page: Page): Promise<Boo
       continue;
     }
 
-    break;
+    await page.waitForTimeout(Math.min(2000, Math.max(500, deadline - Date.now())));
   }
 
   return {
@@ -720,7 +725,7 @@ export type TripVerification = {
 /** After Request click, poll m.uber.com for a real active trip (not just a local request_id). */
 export async function verifyActiveTripAfterRequest(
   page: Page,
-  timeoutMs = 20000
+  timeoutMs = bookingTimeoutMs()
 ): Promise<TripVerification> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {

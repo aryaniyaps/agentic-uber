@@ -93,6 +93,22 @@ export function navigationTimeoutMs(): number {
   return isWSL() ? 60_000 : 30_000;
 }
 
+const DEFAULT_BOOKING_TIMEOUT_MS = 300_000; // 5 minutes
+
+/** Max wait for get_ride_options / request_ride wizard (user-approved up to 5 min). */
+export function bookingTimeoutMs(): number {
+  const raw =
+    process.env.PLAYWRIGHT_BOOKING_TIMEOUT_MS?.trim() ??
+    process.env.UBER_BROWSER_BOOKING_TIMEOUT_MS?.trim();
+  if (raw) {
+    const parsed = Number.parseInt(raw, 10);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return Math.min(parsed, DEFAULT_BOOKING_TIMEOUT_MS);
+    }
+  }
+  return DEFAULT_BOOKING_TIMEOUT_MS;
+}
+
 /** Ensure WSLg display variables are set when the MCP server is spawned without them. */
 export function guiEnvironment(): NodeJS.ProcessEnv {
   const env = { ...process.env };

@@ -59,6 +59,13 @@ func NewUberBrowserAdapterFromEnv(resolver location.Resolver) (*UberBrowserAdapt
 	if timeoutMS <= 0 {
 		timeoutMS = 90000
 	}
+	bookingTimeoutMS := envInt("UBER_BROWSER_BOOKING_TIMEOUT_MS", 300000)
+	if bookingTimeoutMS <= 0 {
+		bookingTimeoutMS = 300000
+	}
+	if bookingTimeoutMS > 300000 {
+		bookingTimeoutMS = 300000
+	}
 	loginTimeoutMS := envInt("UBER_BROWSER_LOGIN_TIMEOUT_MS", 240000)
 	if loginTimeoutMS <= 0 {
 		loginTimeoutMS = 240000
@@ -66,8 +73,9 @@ func NewUberBrowserAdapterFromEnv(resolver location.Resolver) (*UberBrowserAdapt
 	runtime, err := newUberBrowserRuntime(uberBrowserRuntimeConfig{
 		Provider:     envOr("UBER_BROWSER_RUNTIME", "playwright-mcp"),
 		LoginURL:     envOr("UBER_BROWSER_LOGIN_URL", "https://m.uber.com/go/home"),
-		Timeout:      time.Duration(timeoutMS) * time.Millisecond,
-		LoginTimeout: time.Duration(loginTimeoutMS) * time.Millisecond,
+		Timeout:         time.Duration(timeoutMS) * time.Millisecond,
+		BookingTimeout:  time.Duration(bookingTimeoutMS) * time.Millisecond,
+		LoginTimeout:    time.Duration(loginTimeoutMS) * time.Millisecond,
 		MaxRetries:  envInt("UBER_BROWSER_MAX_RETRIES", 2),
 		Endpoint:    envOr("BROWSER_USE_MCP_ENDPOINT", "https://api.browser-use.com/v3/mcp"),
 		APIKey:      envOr("BROWSER_USE_API_KEY", ""),
