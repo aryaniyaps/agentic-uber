@@ -643,9 +643,16 @@ func mcpTextContent(res *mcp.CallToolResult) string {
 			if strings.TrimSpace(typed.Text) != "" {
 				lines = append(lines, typed.Text)
 			}
-		case mcp.TextContent:
-			if strings.TrimSpace(typed.Text) != "" {
-				lines = append(lines, typed.Text)
+		default:
+			raw, err := json.Marshal(typed)
+			if err != nil {
+				continue
+			}
+			var wire struct {
+				Text string `json:"text"`
+			}
+			if json.Unmarshal(raw, &wire) == nil && strings.TrimSpace(wire.Text) != "" {
+				lines = append(lines, wire.Text)
 			}
 		}
 	}
