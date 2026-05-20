@@ -17,6 +17,7 @@ vendor/
 
 # Local debug artifacts
 .cursor/debug-*.log
+artifacts/
 
 # Local TS MCP dependencies
 mcp/uber-server/node_modules/
