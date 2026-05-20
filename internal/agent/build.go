@@ -3,15 +3,9 @@ package agent
 import (
 	"context"
 	"fmt"
-	"os"
-	"os/exec"
-	"strings"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	adkagent "google.golang.org/adk/agent"
 	"google.golang.org/adk/agent/llmagent"
-	adktool "google.golang.org/adk/tool"
-	"google.golang.org/adk/tool/mcptoolset"
 
 	"github.com/aryaniyaps/agentic-uber/internal/booking"
 	appmodel "github.com/aryaniyaps/agentic-uber/internal/model"
@@ -39,17 +33,12 @@ func Build(ctx context.Context, svc *booking.Service) (adkagent.Agent, error) {
 	if err != nil {
 		return nil, err
 	}
-	toolsets, err := maybePlaywrightToolsets()
-	if err != nil {
-		return nil, err
-	}
 	return llmagent.New(llmagent.Config{
 		Name:        "ride_agent",
 		Description: "Books and manages Uber rides with user confirmations.",
 		Model:       llm,
 		Instruction: rideAgentInstruction,
 		Tools:       tools,
-		Toolsets:    toolsets,
 	})
 }
 
@@ -81,38 +70,4 @@ func compareSummary(options []rideOptionDTO) map[string]any {
 
 func confirmationHint(action string, details map[string]any) string {
 	return fmt.Sprintf("%s. Please confirm to continue.", action)
-}
-
-func maybePlaywrightToolsets() ([]adktool.Toolset, error) {
-	if !strings.EqualFold(strings.TrimSpace(os.Getenv("MARKETPLACE")), "uber-browser") {
-		return nil, nil
-	}
-	runtime := strings.TrimSpace(strings.ToLower(os.Getenv("UBER_BROWSER_RUNTIME")))
-	if runtime == "" {
-		runtime = "playwright-mcp"
-	}
-	if runtime != "playwright-mcp" && runtime != "playwright" {
-		return nil, nil
-	}
-	command := strings.TrimSpace(os.Getenv("PLAYWRIGHT_MCP_COMMAND"))
-	if command == "" {
-		command = "node"
-	}
-	args := strings.Fields(strings.TrimSpace(os.Getenv("PLAYWRIGHT_MCP_ARGS")))
-	if len(args) == 0 {
-		args = []string{"./mcp/uber-server/dist/index.js"}
-	}
-	cmd := exec.Command(command, args...)
-	cmd.Env = os.Environ()
-	if executable := strings.TrimSpace(os.Getenv("PLAYWRIGHT_MCP_EXECUTABLE_PATH")); executable != "" {
-		cmd.Env = append(cmd.Env, "PLAYWRIGHT_MCP_EXECUTABLE_PATH="+executable)
-	}
-
-	toolset, err := mcptoolset.New(mcptoolset.Config{
-		Transport: &mcp.CommandTransport{Command: cmd},
-	})
-	if err != nil {
-		return nil, fmt.Errorf("agent: create playwright mcp toolset: %w", err)
-	}
-	return []adktool.Toolset{toolset}, nil
 }
