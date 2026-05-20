@@ -37,6 +37,12 @@ go run ./cmd/agentic-uber doctor
 go run ./cmd/agentic-uber web
 ```
 
+Tool-auth safety boundary:
+- ADK `login` tool does not accept credentials.
+- For `MARKETPLACE=uber-browser`, authenticate with `go run ./cmd/agentic-uber browser-auth`.
+- For `MARKETPLACE=uber`, authenticate with `go run ./cmd/agentic-uber auth`.
+- Passwords must never be passed through tool calls.
+
 `auth` and `console` automatically host the local OAuth callback endpoint at `http://127.0.0.1:8765/callback` (or your configured `UBER_REDIRECT_URI`) while running.
 
 Quick provider switches:
@@ -77,12 +83,19 @@ Use this when Uber OAuth sandbox scopes are blocked for API-based booking.
 2. Set `UBER_BROWSER_SESSION_KEY` to a base64-encoded AES key:
    - `openssl rand -base64 32`
 3. Configure Browser Use Cloud MCP:
-   - `UBER_BROWSER_RUNTIME=browser-use-cloud`
-   - `BROWSER_USE_API_KEY=<your_browser_use_api_key>`
-   - Optional:
-     - `BROWSER_USE_MCP_ENDPOINT=https://api.browser-use.com/v3/mcp`
-     - `BROWSER_USE_MODEL=gpt-5.4-mini`
-   - ADK loads Browser Use Cloud MCP through `mcptoolset` in `ride_agent` when `MARKETPLACE=uber-browser`.
+   - `UBER_BROWSER_RUNTIME=playwright-mcp` (default) or `browser-use-cloud`
+   - Playwright MCP (recommended):
+     - `PLAYWRIGHT_MCP_COMMAND=node`
+     - `PLAYWRIGHT_MCP_ARGS="./mcp/uber-server/dist/index.js"`
+     - Optional `PLAYWRIGHT_MCP_EXECUTABLE_PATH=/usr/bin/chromium`
+     - Build once after clone: `npm install && npm run build` in `mcp/uber-server`
+   - Browser Use Cloud (fallback):
+     - `UBER_BROWSER_RUNTIME=browser-use-cloud`
+     - `BROWSER_USE_API_KEY=<your_browser_use_api_key>`
+     - Optional:
+       - `BROWSER_USE_MCP_ENDPOINT=https://api.browser-use.com/v3/mcp`
+       - `BROWSER_USE_MODEL=gpt-5.4-mini`
+   - ADK loads Playwright MCP tools through `mcptoolset` in `ride_agent` when `MARKETPLACE=uber-browser` and runtime is Playwright.
 4. Run `go run ./cmd/agentic-uber browser-auth`:
    - it initializes a Browser Use session and prints a live URL
    - complete Uber login in that live browser
@@ -96,8 +109,18 @@ Default browser adapter env values are listed in [`.env.example`](.env.example):
 - `UBER_BROWSER_TIMEOUT_MS=45000`
 - `UBER_BROWSER_LOGIN_URL=https://m.uber.com/go/home`
 - `UBER_BROWSER_MAX_RETRIES=2`
-- `UBER_BROWSER_RUNTIME=browser-use-cloud`
+- `UBER_BROWSER_RUNTIME=playwright-mcp`
+- `PLAYWRIGHT_MCP_COMMAND=node`
+- `PLAYWRIGHT_MCP_ARGS=./mcp/uber-server/dist/index.js`
+- `PLAYWRIGHT_MCP_EXECUTABLE_PATH=/usr/bin/chromium`
 - `BROWSER_USE_MCP_ENDPOINT=https://api.browser-use.com/v3/mcp`
+
+In the ADK flow, use route-state tools in this order:
+1. `status` / `login`
+2. `set_pickup`
+3. `set_destination`
+4. `get_fare_estimate` or `get_ride_options`
+5. `request_ride` (`confirm: false` preview, then `confirm: true`)
 
 ## ADK web interface
 

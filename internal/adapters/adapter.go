@@ -16,3 +16,28 @@ type MarketplaceAdapter interface {
 	GetBooking(ctx context.Context, id string) (domain.Booking, error)
 	CancelBooking(ctx context.Context, id string, reason string) (domain.Booking, error)
 }
+
+// AuthStatus summarizes adapter authentication readiness.
+type AuthStatus struct {
+	Authenticated bool   `json:"authenticated"`
+	Marketplace   string `json:"marketplace"`
+	Message       string `json:"message,omitempty"`
+	LoginCommand  string `json:"login_command,omitempty"`
+	LiveURL       string `json:"live_url,omitempty"`
+}
+
+// AuthCapable is an optional adapter capability for auth inspection/logout.
+type AuthCapable interface {
+	AuthStatus(context.Context) (AuthStatus, error)
+	Logout(context.Context) error
+}
+
+// AuthBootstrapCapable is an optional adapter capability to start browser-based auth.
+type AuthBootstrapCapable interface {
+	BootstrapAuth(context.Context) error
+}
+
+// RideHistoryCapable is an optional adapter capability for trip history.
+type RideHistoryCapable interface {
+	GetRideHistory(context.Context, int) ([]domain.RideHistoryEntry, error)
+}

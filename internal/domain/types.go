@@ -43,3 +43,15 @@ type ActionEntry struct {
 	Action    string         `json:"action"`
 	Details   map[string]any `json:"details,omitempty"`
 }
+
+// RideHistoryEntry represents one historical ride.
+type RideHistoryEntry struct {
+	RequestID   string `json:"request_id,omitempty"`
+	Date        string `json:"date,omitempty"`
+	Pickup      string `json:"pickup,omitempty"`
+	Destination string `json:"destination,omitempty"`
+	RideType    string `json:"ride_type,omitempty"`
+	Status      string `json:"status,omitempty"`
+	Currency    string `json:"currency,omitempty"`
+	PriceCents  int    `json:"price_cents,omitempty"`
+}

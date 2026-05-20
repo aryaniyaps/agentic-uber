@@ -1,0 +1,29 @@
+{
+  "name": "io.github.markswendsen-code/uber",
+  "version": "0.1.0",
+  "description": "MCP server connector for Uber ride-sharing \u2014 request rides, get fare estimates, track trips via...",
+  "repository": {
+    "url": "https://github.com/markswendsen-code/mcp-uber",
+    "source": "github"
+  },
+  "npm": "https://www.npmjs.com/package/@striderlabs/mcp-uber",
+  "author": "Strider Labs <hello@striderlabs.ai>",
+  "keywords": [
+    "mcp",
+    "uber",
+    "rideshare",
+    "transportation",
+    "ai-agent"
+  ],
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "@striderlabs/mcp-uber",
+      "version": "0.1.0",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}

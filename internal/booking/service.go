@@ -21,9 +21,14 @@ type Service struct {
 	adapter adapters.MarketplaceAdapter
 	logs    actionlog.Store
 
-	mu        sync.RWMutex
-	lastByID  map[string]domain.RideOption
-	bookingBy map[string]domain.Booking
+	mu sync.RWMutex
+
+	routePickupQuery  string
+	routeDropoffQuery string
+	lastOptions       []domain.RideOption
+	lastByID          map[string]domain.RideOption
+	bookingBy         map[string]domain.Booking
+	lastBookingID     string
 }
 
 // NewService creates a booking service.
@@ -35,11 +40,12 @@ func NewService(adapter adapters.MarketplaceAdapter, logs actionlog.Store) (*Ser
 		return nil, fmt.Errorf("booking: action log store is required")
 	}
 	return &Service{
-		runID:     time.Now().UTC().Format("20060102T150405Z") + "-" + uuid.NewString(),
-		adapter:   adapter,
-		logs:      logs,
-		lastByID:  make(map[string]domain.RideOption),
-		bookingBy: make(map[string]domain.Booking),
+		runID:       time.Now().UTC().Format("20060102T150405Z") + "-" + uuid.NewString(),
+		adapter:     adapter,
+		logs:        logs,
+		lastOptions: make([]domain.RideOption, 0),
+		lastByID:    make(map[string]domain.RideOption),
+		bookingBy:   make(map[string]domain.Booking),
 	}, nil
 }
 
@@ -88,6 +94,7 @@ func (s *Service) DiscoverOptions(ctx context.Context, pickup, dropoff domain.Lo
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.lastOptions = append([]domain.RideOption(nil), opts...)
 	for _, opt := range opts {
 		s.lastByID[opt.ID] = opt
 	}
@@ -118,24 +125,42 @@ func (s *Service) ExecuteBooking(ctx context.Context, optionID string) (domain.B
 
 	s.mu.Lock()
 	s.bookingBy[booking.ID] = booking
+	s.lastBookingID = booking.ID
 	s.mu.Unlock()
 	return booking, nil
 }
 
 // ExecuteCancel cancels a ride.
 func (s *Service) ExecuteCancel(ctx context.Context, bookingID, reason string) (domain.Booking, error) {
+	if bookingID == "" {
+		s.mu.RLock()
+		bookingID = s.lastBookingID
+		s.mu.RUnlock()
+		if bookingID == "" {
+			return domain.Booking{}, fmt.Errorf("booking: no active booking found; request a ride first")
+		}
+	}
 	booking, err := s.adapter.CancelBooking(ctx, bookingID, reason)
 	if err != nil {
 		return domain.Booking{}, err
 	}
 	s.mu.Lock()
 	s.bookingBy[bookingID] = booking
+	s.lastBookingID = bookingID
 	s.mu.Unlock()
 	return booking, nil
 }
 
 // GetTripStatus fetches current booking status.
 func (s *Service) GetTripStatus(ctx context.Context, bookingID string) (domain.Booking, error) {
+	if bookingID == "" {
+		s.mu.RLock()
+		bookingID = s.lastBookingID
+		s.mu.RUnlock()
+		if bookingID == "" {
+			return domain.Booking{}, fmt.Errorf("booking: no active booking found; request a ride first")
+		}
+	}
 	return s.adapter.GetBooking(ctx, bookingID)
 }
 
@@ -152,4 +177,77 @@ func (s *Service) LogPhase(ctx context.Context, phase, action string, details ma
 // GetActionLog returns all recorded action entries.
 func (s *Service) GetActionLog(ctx context.Context) ([]domain.ActionEntry, error) {
 	return s.logs.ReadAll(ctx)
+}
+
+// SetRoutePickup stores default pickup query used by route-based tools.
+func (s *Service) SetRoutePickup(query string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.routePickupQuery = query
+}
+
+// SetRouteDropoff stores default destination query used by route-based tools.
+func (s *Service) SetRouteDropoff(query string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.routeDropoffQuery = query
+}
+
+// RouteQueries returns current pickup and destination defaults.
+func (s *Service) RouteQueries() (pickup string, dropoff string) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.routePickupQuery, s.routeDropoffQuery
+}
+
+// LastOptions returns the latest discovered options snapshot.
+func (s *Service) LastOptions() []domain.RideOption {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return append([]domain.RideOption(nil), s.lastOptions...)
+}
+
+// LastBookingID returns most recent booking id.
+func (s *Service) LastBookingID() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.lastBookingID
+}
+
+// AuthStatus reports adapter auth readiness when supported.
+func (s *Service) AuthStatus(ctx context.Context) (adapters.AuthStatus, error) {
+	if capable, ok := s.adapter.(adapters.AuthCapable); ok {
+		return capable.AuthStatus(ctx)
+	}
+	return adapters.AuthStatus{
+		Authenticated: true,
+		Marketplace:   s.adapter.PlatformID(),
+		Message:       "Authentication status is not exposed by this adapter.",
+	}, nil
+}
+
+// Logout clears adapter auth state when supported.
+func (s *Service) Logout(ctx context.Context) error {
+	if capable, ok := s.adapter.(adapters.AuthCapable); ok {
+		return capable.Logout(ctx)
+	}
+	return fmt.Errorf("booking: logout is not supported for marketplace %q", s.adapter.PlatformID())
+}
+
+// Login starts browser auth flow when supported and returns latest auth status.
+func (s *Service) Login(ctx context.Context) (adapters.AuthStatus, error) {
+	if boot, ok := s.adapter.(adapters.AuthBootstrapCapable); ok {
+		if err := boot.BootstrapAuth(ctx); err != nil {
+			return adapters.AuthStatus{}, err
+		}
+	}
+	return s.AuthStatus(ctx)
+}
+
+// GetRideHistory returns historical rides when supported.
+func (s *Service) GetRideHistory(ctx context.Context, limit int) ([]domain.RideHistoryEntry, error) {
+	if capable, ok := s.adapter.(adapters.RideHistoryCapable); ok {
+		return capable.GetRideHistory(ctx, limit)
+	}
+	return nil, fmt.Errorf("booking: ride history is not supported for marketplace %q", s.adapter.PlatformID())
 }

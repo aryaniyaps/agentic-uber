@@ -162,11 +162,11 @@ func runDoctor(ctx context.Context) error {
 		report["token_ok"] = true
 	}
 	if marketplace == "uber-browser" {
-		runtime := strings.TrimSpace(strings.ToLower(envOr("UBER_BROWSER_RUNTIME", "browser-use-cloud")))
+		runtime := strings.TrimSpace(strings.ToLower(envOr("UBER_BROWSER_RUNTIME", "playwright-mcp")))
 		report["uber_browser_runtime"] = runtime
-		if runtime != "browser-use-cloud" && runtime != "browser-use" {
+		if runtime != "playwright-mcp" && runtime != "playwright" && runtime != "browser-use-cloud" && runtime != "browser-use" {
 			report["uber_browser_runtime_ok"] = false
-			report["uber_browser_runtime_error"] = fmt.Sprintf("unsupported UBER_BROWSER_RUNTIME %q (only browser-use-cloud)", runtime)
+			report["uber_browser_runtime_error"] = fmt.Sprintf("unsupported UBER_BROWSER_RUNTIME %q (want playwright-mcp or browser-use-cloud)", runtime)
 		} else {
 			report["uber_browser_runtime_ok"] = true
 		}
@@ -184,7 +184,11 @@ func runDoctor(ctx context.Context) error {
 		} else {
 			report["uber_browser_session_key_ok"] = true
 		}
-		if strings.TrimSpace(os.Getenv("BROWSER_USE_API_KEY")) == "" {
+		if runtime == "playwright-mcp" || runtime == "playwright" {
+			report["playwright_mcp_command"] = envOr("PLAYWRIGHT_MCP_COMMAND", "node")
+			report["playwright_mcp_args"] = envOr("PLAYWRIGHT_MCP_ARGS", "./mcp/uber-server/dist/index.js")
+			report["playwright_mcp_executable_path"] = envOr("PLAYWRIGHT_MCP_EXECUTABLE_PATH", "")
+		} else if strings.TrimSpace(os.Getenv("BROWSER_USE_API_KEY")) == "" {
 			report["browser_use_api_key_ok"] = false
 			report["browser_use_api_key_error"] = "BROWSER_USE_API_KEY is required"
 		} else {
@@ -236,9 +240,12 @@ func runDoctor(ctx context.Context) error {
 		runtimeOK, _ := report["uber_browser_runtime_ok"].(bool)
 		sessionOK, _ := report["uber_browser_session_ok"].(bool)
 		keyOK, _ := report["uber_browser_session_key_ok"].(bool)
-		apiKeyOK, _ := report["browser_use_api_key_ok"].(bool)
+		apiKeyOK := true
+		if runtime, _ := report["uber_browser_runtime"].(string); runtime == "browser-use-cloud" || runtime == "browser-use" {
+			apiKeyOK, _ = report["browser_use_api_key_ok"].(bool)
+		}
 		if !runtimeOK || !sessionOK || !keyOK || !apiKeyOK {
-			return fmt.Errorf("doctor: uber-browser prerequisites missing (session/key/browser-use), run `./bin/agentic-uber browser-auth`, set UBER_BROWSER_SESSION_KEY, and set BROWSER_USE_API_KEY")
+			return fmt.Errorf("doctor: uber-browser prerequisites missing (session/runtime), run `./bin/agentic-uber browser-auth` and set required runtime env vars")
 		}
 	}
 	_ = ctx
@@ -280,7 +287,7 @@ func runBrowserAuth(ctx context.Context) error {
 }
 
 func prepareBrowserUseCloudLogin(ctx context.Context) error {
-	runtime := strings.TrimSpace(strings.ToLower(envOr("UBER_BROWSER_RUNTIME", "browser-use-cloud")))
+	runtime := strings.TrimSpace(strings.ToLower(envOr("UBER_BROWSER_RUNTIME", "playwright-mcp")))
 	if runtime != "browser-use-cloud" && runtime != "browser-use" {
 		return nil
 	}

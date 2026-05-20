@@ -49,13 +49,16 @@ type browserRuntimeResult struct {
 }
 
 type uberBrowserRuntimeConfig struct {
-	Provider   string
-	LoginURL   string
-	Timeout    time.Duration
-	MaxRetries int
-	Endpoint   string
-	APIKey     string
-	Model      string
+	Provider    string
+	LoginURL    string
+	Timeout     time.Duration
+	MaxRetries  int
+	Endpoint    string
+	APIKey      string
+	Model       string
+	Command     string
+	CommandArgs []string
+	Executable  string
 }
 
 type uberBrowserRuntime struct {
@@ -65,13 +68,16 @@ type uberBrowserRuntime struct {
 	client     *browserUseMCPClient
 }
 
-func newUberBrowserRuntime(cfg uberBrowserRuntimeConfig) (*uberBrowserRuntime, error) {
+func newUberBrowserRuntime(cfg uberBrowserRuntimeConfig) (browserRuntimeClient, error) {
 	provider := strings.TrimSpace(strings.ToLower(cfg.Provider))
 	if provider == "" {
-		provider = "browser-use-cloud"
+		provider = "playwright-mcp"
+	}
+	if provider == "playwright-mcp" || provider == "playwright" {
+		return newUberPlaywrightRuntime(cfg)
 	}
 	if provider != "browser-use-cloud" && provider != "browser-use" {
-		return nil, fmt.Errorf("uber-browser: unsupported runtime %q (only browser-use-cloud)", provider)
+		return nil, fmt.Errorf("uber-browser: unsupported runtime %q (want playwright-mcp or browser-use-cloud)", provider)
 	}
 	loginURL := strings.TrimSpace(cfg.LoginURL)
 	if loginURL == "" {

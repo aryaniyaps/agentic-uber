@@ -3,8 +3,8 @@ package agent
 import (
 	"context"
 	"fmt"
-	"net/http"
 	"os"
+	"os/exec"
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -21,11 +21,12 @@ const rideAgentInstruction = `You are Agentic Uber, a careful ride-booking assis
 Use tools for every marketplace action.
 
 Rules:
-- Resolve user locations first, then discover ride options.
-- Never book or cancel without explicit user confirmation.
-- If booking is pending confirmation, ask the user for approval and wait.
-- Explain surge multipliers and estimated cost before booking.
-- For status checks, call get_trip_status.
+- For route setup, use set_pickup and set_destination before price checks.
+- Check authentication with status/login tools; never ask users for passwords in tool calls.
+- Never request or cancel rides without explicit user confirmation.
+- If request/cancel is pending confirmation, ask the user for approval and wait.
+- Explain surge multipliers and estimated cost before confirming a ride.
+- For active trip updates, call get_ride_status.
 - Keep responses concise and action-oriented.`
 
 // Build creates the main ride assistant agent with function tools.
@@ -38,7 +39,7 @@ func Build(ctx context.Context, svc *booking.Service) (adkagent.Agent, error) {
 	if err != nil {
 		return nil, err
 	}
-	toolsets, err := maybeBrowserUseToolsets()
+	toolsets, err := maybePlaywrightToolsets()
 	if err != nil {
 		return nil, err
 	}
@@ -82,47 +83,36 @@ func confirmationHint(action string, details map[string]any) string {
 	return fmt.Sprintf("%s. Please confirm to continue.", action)
 }
 
-func maybeBrowserUseToolsets() ([]adktool.Toolset, error) {
+func maybePlaywrightToolsets() ([]adktool.Toolset, error) {
 	if !strings.EqualFold(strings.TrimSpace(os.Getenv("MARKETPLACE")), "uber-browser") {
 		return nil, nil
 	}
-	apiKey := strings.TrimSpace(os.Getenv("BROWSER_USE_API_KEY"))
-	if apiKey == "" {
-		return nil, fmt.Errorf("agent: BROWSER_USE_API_KEY is required when MARKETPLACE=uber-browser")
+	runtime := strings.TrimSpace(strings.ToLower(os.Getenv("UBER_BROWSER_RUNTIME")))
+	if runtime == "" {
+		runtime = "playwright-mcp"
 	}
-	endpoint := strings.TrimSpace(os.Getenv("BROWSER_USE_MCP_ENDPOINT"))
-	if endpoint == "" {
-		endpoint = "https://api.browser-use.com/v3/mcp"
+	if runtime != "playwright-mcp" && runtime != "playwright" {
+		return nil, nil
 	}
-	httpClient := &http.Client{
-		Transport: &browserUseAPIKeyRoundTripper{
-			apiKey: apiKey,
-			base:   http.DefaultTransport,
-		},
+	command := strings.TrimSpace(os.Getenv("PLAYWRIGHT_MCP_COMMAND"))
+	if command == "" {
+		command = "node"
 	}
+	args := strings.Fields(strings.TrimSpace(os.Getenv("PLAYWRIGHT_MCP_ARGS")))
+	if len(args) == 0 {
+		args = []string{"./mcp/uber-server/dist/index.js"}
+	}
+	cmd := exec.Command(command, args...)
+	cmd.Env = os.Environ()
+	if executable := strings.TrimSpace(os.Getenv("PLAYWRIGHT_MCP_EXECUTABLE_PATH")); executable != "" {
+		cmd.Env = append(cmd.Env, "PLAYWRIGHT_MCP_EXECUTABLE_PATH="+executable)
+	}
+
 	toolset, err := mcptoolset.New(mcptoolset.Config{
-		Transport: &mcp.StreamableClientTransport{
-			Endpoint:   endpoint,
-			HTTPClient: httpClient,
-		},
+		Transport: &mcp.CommandTransport{Command: cmd},
 	})
 	if err != nil {
-		return nil, fmt.Errorf("agent: create browser-use mcp toolset: %w", err)
+		return nil, fmt.Errorf("agent: create playwright mcp toolset: %w", err)
 	}
 	return []adktool.Toolset{toolset}, nil
-}
-
-type browserUseAPIKeyRoundTripper struct {
-	apiKey string
-	base   http.RoundTripper
-}
-
-func (rt *browserUseAPIKeyRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
-	base := rt.base
-	if base == nil {
-		base = http.DefaultTransport
-	}
-	clone := req.Clone(req.Context())
-	clone.Header.Set("x-browser-use-api-key", rt.apiKey)
-	return base.RoundTrip(clone)
 }

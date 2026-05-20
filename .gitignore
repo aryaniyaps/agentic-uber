@@ -14,3 +14,9 @@ vendor/
 # Browser automation local artifacts
 .playwright-mcp/
 .browser-use/
+
+# Local debug artifacts
+.cursor/debug-*.log
+
+# Local TS MCP dependencies
+mcp/uber-server/node_modules/

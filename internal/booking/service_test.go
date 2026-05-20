@@ -81,3 +81,41 @@ func TestVerifyOptionUnknown(t *testing.T) {
 		t.Fatalf("VerifyOption(missing) error = nil, want non-nil")
 	}
 }
+
+func TestRouteQueriesState(t *testing.T) {
+	svc, err := NewService(fakeAdapter{}, &fakeLogStore{})
+	if err != nil {
+		t.Fatalf("NewService() error = %v", err)
+	}
+	svc.SetRoutePickup("Times Square")
+	svc.SetRouteDropoff("JFK Airport")
+	pickup, destination := svc.RouteQueries()
+	if pickup != "Times Square" {
+		t.Fatalf("pickup = %q, want %q", pickup, "Times Square")
+	}
+	if destination != "JFK Airport" {
+		t.Fatalf("destination = %q, want %q", destination, "JFK Airport")
+	}
+}
+
+func TestGetTripStatusFallsBackToLatestBooking(t *testing.T) {
+	svc, err := NewService(fakeAdapter{options: []domain.RideOption{
+		{ID: "opt-1", ProductName: "UberX", Currency: "USD", EstimateCents: 1200},
+	}}, &fakeLogStore{})
+	if err != nil {
+		t.Fatalf("NewService() error = %v", err)
+	}
+	if _, err := svc.DiscoverOptions(context.Background(), domain.Location{Address: "a"}, domain.Location{Address: "b"}, nil); err != nil {
+		t.Fatalf("DiscoverOptions() error = %v", err)
+	}
+	if _, err := svc.ExecuteBooking(context.Background(), "opt-1"); err != nil {
+		t.Fatalf("ExecuteBooking() error = %v", err)
+	}
+	got, err := svc.GetTripStatus(context.Background(), "")
+	if err != nil {
+		t.Fatalf("GetTripStatus() error = %v", err)
+	}
+	if got.ID != "req-1" {
+		t.Fatalf("GetTripStatus() id = %q, want %q", got.ID, "req-1")
+	}
+}

@@ -14,19 +14,47 @@ import (
 	"github.com/aryaniyaps/agentic-uber/internal/location"
 )
 
-type resolveLocationArgs struct {
-	Query string `json:"query" jsonschema:"Address or lat,lng pair."`
+type statusArgs struct{}
+type statusResult struct {
+	Authenticated bool   `json:"authenticated"`
+	Marketplace   string `json:"marketplace"`
+	Pickup        string `json:"pickup,omitempty"`
+	Destination   string `json:"destination,omitempty"`
+	Message       string `json:"message,omitempty"`
+	LoginCommand  string `json:"login_command,omitempty"`
+	LiveURL       string `json:"live_url,omitempty"`
 }
 
-type resolveLocationResult struct {
-	Address   string  `json:"address"`
-	Latitude  float64 `json:"latitude,omitempty"`
-	Longitude float64 `json:"longitude,omitempty"`
+type loginArgs struct{}
+type loginResult struct {
+	Status      string `json:"status"`
+	Message     string `json:"message"`
+	Command     string `json:"command,omitempty"`
+	LiveURL     string `json:"live_url,omitempty"`
+	Marketplace string `json:"marketplace,omitempty"`
 }
 
-type discoverRideOptionsArgs struct {
-	PickupQuery  string `json:"pickup_query" jsonschema:"Pickup address or lat,lng."`
-	DropoffQuery string `json:"dropoff_query" jsonschema:"Dropoff address or lat,lng."`
+type logoutArgs struct{}
+type logoutResult struct {
+	Status      string `json:"status"`
+	Message     string `json:"message,omitempty"`
+	Marketplace string `json:"marketplace,omitempty"`
+}
+
+type setRouteArgs struct {
+	Address string `json:"address" jsonschema:"Address for pickup or destination."`
+}
+
+type setRouteResult struct {
+	Status      string `json:"status"`
+	Pickup      string `json:"pickup,omitempty"`
+	Destination string `json:"destination,omitempty"`
+}
+
+type routeOptionsArgs struct {
+	Pickup      string `json:"pickup,omitempty" jsonschema:"Optional pickup override address."`
+	Destination string `json:"destination,omitempty" jsonschema:"Optional destination override address."`
+	Headless    *bool  `json:"headless,omitempty" jsonschema:"Ignored by ADK tools, kept for MCP parity."`
 }
 
 type rideOptionDTO struct {
@@ -38,337 +66,280 @@ type rideOptionDTO struct {
 	EstimatedSeconds int     `json:"eta_seconds,omitempty"`
 }
 
-type discoverRideOptionsResult struct {
+type rideOptionsResult struct {
 	Options []rideOptionDTO `json:"options"`
 	Summary map[string]any  `json:"summary,omitempty"`
 }
 
-type comparePricesArgs struct {
-	OptionIDs []string `json:"option_ids,omitempty" jsonschema:"Optional option ids from discover_ride_options."`
+type requestRideArgs struct {
+	RideType string `json:"ride_type,omitempty" jsonschema:"Ride type like UberX, Comfort, XL."`
+	Confirm  bool   `json:"confirm,omitempty" jsonschema:"Set true to place the ride request."`
+	Headless *bool  `json:"headless,omitempty" jsonschema:"Ignored by ADK tools, kept for MCP parity."`
 }
 
-type comparePricesResult struct {
-	Options []rideOptionDTO `json:"options"`
-	Summary map[string]any  `json:"summary,omitempty"`
+type requestRideResult struct {
+	Status         string        `json:"status"`
+	RequestID      string        `json:"request_id,omitempty"`
+	Provider       string        `json:"provider,omitempty"`
+	DeepLink       string        `json:"deep_link_url,omitempty"`
+	ActionLog      string        `json:"action_log_path,omitempty"`
+	SelectedRide   rideOptionDTO `json:"selected_ride,omitempty"`
+	Preview        bool          `json:"preview"`
+	NextStep       string        `json:"next_step,omitempty"`
+	Authentication string        `json:"authentication,omitempty"`
 }
 
-type bookRideArgs struct {
-	OptionID string `json:"option_id" jsonschema:"Ride option id from discover_ride_options."`
+type getRideStatusArgs struct {
+	Headless *bool `json:"headless,omitempty" jsonschema:"Ignored by ADK tools, kept for MCP parity."`
 }
 
-type bookRideResult struct {
-	Status     string            `json:"status"`
-	RequestID  string            `json:"request_id,omitempty"`
-	Provider   string            `json:"provider,omitempty"`
-	DeepLink   string            `json:"deep_link_url,omitempty"`
-	ActionLog  string            `json:"action_log_path,omitempty"`
-	Metadata   map[string]string `json:"metadata,omitempty"`
-	BookingETA int               `json:"booking_eta_seconds,omitempty"`
-}
-
-type cancelRideArgs struct {
-	RequestID string `json:"request_id" jsonschema:"Ride request id."`
-	Reason    string `json:"reason,omitempty" jsonschema:"Optional cancel reason."`
-}
-
-type cancelRideResult struct {
-	Status    string `json:"status"`
-	RequestID string `json:"request_id,omitempty"`
-}
-
-type getTripStatusArgs struct {
-	RequestID string `json:"request_id" jsonschema:"Ride request id."`
-}
-
-type getTripStatusResult struct {
+type getRideStatusResult struct {
 	RequestID   string `json:"request_id"`
 	Status      string `json:"status"`
 	Provider    string `json:"provider,omitempty"`
 	UpdatedUnix int64  `json:"updated_unix,omitempty"`
 }
 
-type getActionLogArgs struct{}
+type cancelRideArgs struct {
+	Confirm  bool   `json:"confirm,omitempty" jsonschema:"Set true to confirm cancellation."`
+	Reason   string `json:"reason,omitempty" jsonschema:"Optional cancellation reason."`
+	Headless *bool  `json:"headless,omitempty" jsonschema:"Ignored by ADK tools, kept for MCP parity."`
+}
 
-type getActionLogResult struct {
-	Entries []domain.ActionEntry `json:"entries"`
+type cancelRideResult struct {
+	Status    string `json:"status"`
+	RequestID string `json:"request_id,omitempty"`
+	Preview   bool   `json:"preview"`
+	NextStep  string `json:"next_step,omitempty"`
+}
+
+type getRideHistoryArgs struct {
+	Limit    int   `json:"limit,omitempty" jsonschema:"Maximum number of history entries to return."`
+	Headless *bool `json:"headless,omitempty" jsonschema:"Ignored by ADK tools, kept for MCP parity."`
+}
+
+type getRideHistoryResult struct {
+	Status  string                    `json:"status"`
+	Entries []domain.RideHistoryEntry `json:"entries,omitempty"`
+	Message string                    `json:"message,omitempty"`
 }
 
 func resolveAndRequireCoordinates(ctx context.Context, svc *booking.Service, query string) (domain.Location, error) {
-	// #region agent log
-	debuglog.Emit("pre-fix-1", "H1", "internal/agent/toolset.go:resolveAndRequireCoordinates", "resolve start", map[string]any{
+	debuglog.Emit("tool-model", "R1", "internal/agent/toolset.go:resolveAndRequireCoordinates", "resolve start", map[string]any{
 		"platform_id": svc.PlatformID(),
 		"query":       query,
 	})
-	// #endregion
 	loc, err := svc.ResolveLocation(ctx, query)
 	if err != nil {
-		// #region agent log
-		debuglog.Emit("pre-fix-1", "H2", "internal/agent/toolset.go:resolveAndRequireCoordinates", "resolve error", map[string]any{
-			"platform_id": svc.PlatformID(),
-			"query":       query,
-			"error":       err.Error(),
-		})
-		// #endregion
 		return domain.Location{}, err
 	}
-	// Browser adapter can operate directly on free-form text entered in the Uber web UI.
 	if strings.EqualFold(svc.PlatformID(), "uber-browser") {
 		if strings.TrimSpace(loc.Address) == "" {
 			loc.Address = strings.TrimSpace(query)
 		}
-		// #region agent log
-		debuglog.Emit("pre-fix-1", "H1", "internal/agent/toolset.go:resolveAndRequireCoordinates", "browser adapter bypass coordinates", map[string]any{
-			"platform_id": svc.PlatformID(),
-			"address":     loc.Address,
-			"latitude":    loc.Latitude,
-			"longitude":   loc.Longitude,
-		})
-		// #endregion
 		return loc, nil
 	}
 	if !location.HasCoordinates(loc) {
-		// #region agent log
-		debuglog.Emit("pre-fix-1", "H1", "internal/agent/toolset.go:resolveAndRequireCoordinates", "non-browser missing coordinates", map[string]any{
-			"platform_id": svc.PlatformID(),
-			"address":     loc.Address,
-			"query":       query,
-		})
-		// #endregion
 		return domain.Location{}, fmt.Errorf("location %q could not be resolved to coordinates", query)
 	}
-	// #region agent log
-	debuglog.Emit("pre-fix-1", "H1", "internal/agent/toolset.go:resolveAndRequireCoordinates", "non-browser coordinates ok", map[string]any{
-		"platform_id": svc.PlatformID(),
-		"address":     loc.Address,
-		"latitude":    loc.Latitude,
-		"longitude":   loc.Longitude,
-	})
-	// #endregion
 	return loc, nil
 }
 
-// NewTools creates all function tools used by the ride agent.
 func NewTools(svc *booking.Service) ([]adktool.Tool, error) {
-	resolvePickup, err := functiontool.New(functiontool.Config{
-		Name:        "resolve_pickup",
-		Description: "Resolve pickup location name or coordinates into precise coordinates.",
-	}, func(ctx adktool.Context, args resolveLocationArgs) (resolveLocationResult, error) {
-		loc, err := resolveAndRequireCoordinates(context.Background(), svc, args.Query)
+	statusTool, err := functiontool.New(functiontool.Config{
+		Name:        "status",
+		Description: "Check Uber authentication and session status, including current pickup and destination if set.",
+	}, func(ctx adktool.Context, _ statusArgs) (statusResult, error) {
+		auth, err := svc.AuthStatus(context.Background())
 		if err != nil {
-			return resolveLocationResult{}, err
+			return statusResult{}, err
 		}
-		return resolveLocationResult{
-			Address:   loc.Address,
-			Latitude:  loc.Latitude,
-			Longitude: loc.Longitude,
+		pickup, destination := svc.RouteQueries()
+		return statusResult{
+			Authenticated: auth.Authenticated,
+			Marketplace:   auth.Marketplace,
+			Pickup:        pickup,
+			Destination:   destination,
+			Message:       auth.Message,
+			LoginCommand:  auth.LoginCommand,
+			LiveURL:       auth.LiveURL,
 		}, nil
 	})
 	if err != nil {
 		return nil, err
 	}
 
-	resolveDropoff, err := functiontool.New(functiontool.Config{
-		Name:        "resolve_dropoff",
-		Description: "Resolve dropoff location name or coordinates into precise coordinates.",
-	}, func(ctx adktool.Context, args resolveLocationArgs) (resolveLocationResult, error) {
-		loc, err := resolveAndRequireCoordinates(context.Background(), svc, args.Query)
+	loginTool, err := functiontool.New(functiontool.Config{
+		Name:        "login",
+		Description: "Start or resume Uber authentication. Credentials are never accepted via tool calls.",
+	}, func(ctx adktool.Context, _ loginArgs) (loginResult, error) {
+		auth, err := svc.Login(context.Background())
 		if err != nil {
-			return resolveLocationResult{}, err
+			return loginResult{}, err
 		}
-		return resolveLocationResult{
-			Address:   loc.Address,
-			Latitude:  loc.Latitude,
-			Longitude: loc.Longitude,
+		if auth.Authenticated {
+			return loginResult{
+				Status:      "already_authenticated",
+				Message:     auth.Message,
+				Command:     auth.LoginCommand,
+				LiveURL:     auth.LiveURL,
+				Marketplace: auth.Marketplace,
+			}, nil
+		}
+		return loginResult{
+			Status:      "auth_required",
+			Message:     auth.Message,
+			Command:     auth.LoginCommand,
+			LiveURL:     auth.LiveURL,
+			Marketplace: auth.Marketplace,
 		}, nil
 	})
 	if err != nil {
 		return nil, err
 	}
 
-	discover, err := functiontool.New(functiontool.Config{
-		Name:        "discover_ride_options",
-		Description: "Discover available ride options for pickup and dropoff.",
-	}, func(ctx adktool.Context, args discoverRideOptionsArgs) (discoverRideOptionsResult, error) {
-		// #region agent log
-		debuglog.Emit("pre-fix-2", "H6", "internal/agent/toolset.go:discover_ride_options", "discover tool invoked", map[string]any{
-			"pickup_query":  args.PickupQuery,
-			"dropoff_query": args.DropoffQuery,
-		})
-		// #endregion
-		pickup, err := resolveAndRequireCoordinates(context.Background(), svc, args.PickupQuery)
-		if err != nil {
-			// #region agent log
-			debuglog.Emit("pre-fix-2", "H6", "internal/agent/toolset.go:discover_ride_options", "pickup resolve failed", map[string]any{
-				"error": err.Error(),
-			})
-			// #endregion
-			return discoverRideOptionsResult{}, err
+	logoutTool, err := functiontool.New(functiontool.Config{
+		Name:        "logout",
+		Description: "Clear local authentication session artifacts.",
+	}, func(ctx adktool.Context, _ logoutArgs) (logoutResult, error) {
+		if err := svc.Logout(context.Background()); err != nil {
+			return logoutResult{}, err
 		}
-		dropoff, err := resolveAndRequireCoordinates(context.Background(), svc, args.DropoffQuery)
-		if err != nil {
-			// #region agent log
-			debuglog.Emit("pre-fix-2", "H6", "internal/agent/toolset.go:discover_ride_options", "dropoff resolve failed", map[string]any{
-				"error": err.Error(),
-			})
-			// #endregion
-			return discoverRideOptionsResult{}, err
-		}
-		options, err := svc.DiscoverOptions(context.Background(), pickup, dropoff, nil)
-		if err != nil {
-			// #region agent log
-			debuglog.Emit("pre-fix-2", "H6", "internal/agent/toolset.go:discover_ride_options", "discover options failed", map[string]any{
-				"error": err.Error(),
-			})
-			// #endregion
-			return discoverRideOptionsResult{}, err
-		}
-		// #region agent log
-		debuglog.Emit("pre-fix-2", "H6", "internal/agent/toolset.go:discover_ride_options", "discover options success", map[string]any{
-			"options_count": len(options),
-		})
-		// #endregion
-		out := make([]rideOptionDTO, 0, len(options))
-		for _, o := range options {
-			out = append(out, toOptionDTO(o))
-		}
-		return discoverRideOptionsResult{
-			Options: out,
-			Summary: compareSummary(out),
+		svc.SetRoutePickup("")
+		svc.SetRouteDropoff("")
+		return logoutResult{
+			Status:      "logged_out",
+			Message:     "Cleared local auth/session state.",
+			Marketplace: svc.PlatformID(),
 		}, nil
 	})
 	if err != nil {
 		return nil, err
 	}
 
-	compare, err := functiontool.New(functiontool.Config{
-		Name:        "compare_prices",
-		Description: "Compare prices for discovered ride options.",
-	}, func(ctx adktool.Context, args comparePricesArgs) (comparePricesResult, error) {
-		// We intentionally ask users to call discover first. This keeps adapters stateless.
-		if len(args.OptionIDs) == 0 {
-			// #region agent log
-			debuglog.Emit("pre-fix-2", "H7", "internal/agent/toolset.go:compare_prices", "compare called without option_ids", map[string]any{})
-			// #endregion
-			return comparePricesResult{}, fmt.Errorf("compare_prices requires option_ids from discover_ride_options")
+	setPickupTool, err := functiontool.New(functiontool.Config{
+		Name:        "set_pickup",
+		Description: "Set the pickup location for the current route.",
+	}, func(ctx adktool.Context, args setRouteArgs) (setRouteResult, error) {
+		if strings.TrimSpace(args.Address) == "" {
+			return setRouteResult{}, fmt.Errorf("set_pickup requires address")
 		}
-		out := make([]rideOptionDTO, 0, len(args.OptionIDs))
-		for _, id := range args.OptionIDs {
-			opt, err := svc.VerifyOption(id)
-			if err != nil {
-				return comparePricesResult{}, err
-			}
-			out = append(out, toOptionDTO(opt))
-		}
-		return comparePricesResult{
-			Options: out,
-			Summary: compareSummary(out),
-		}, nil
+		svc.SetRoutePickup(strings.TrimSpace(args.Address))
+		pickup, destination := svc.RouteQueries()
+		return setRouteResult{Status: "ok", Pickup: pickup, Destination: destination}, nil
 	})
 	if err != nil {
 		return nil, err
 	}
 
-	bookRide, err := functiontool.New(functiontool.Config{
-		Name:        "book_ride",
-		Description: "Book a selected ride option with explicit user confirmation.",
-	}, func(ctx adktool.Context, args bookRideArgs) (bookRideResult, error) {
-		opt, err := svc.VerifyOption(args.OptionID)
+	setDestinationTool, err := functiontool.New(functiontool.Config{
+		Name:        "set_destination",
+		Description: "Set the destination location for the current route.",
+	}, func(ctx adktool.Context, args setRouteArgs) (setRouteResult, error) {
+		if strings.TrimSpace(args.Address) == "" {
+			return setRouteResult{}, fmt.Errorf("set_destination requires address")
+		}
+		svc.SetRouteDropoff(strings.TrimSpace(args.Address))
+		pickup, destination := svc.RouteQueries()
+		return setRouteResult{Status: "ok", Pickup: pickup, Destination: destination}, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	getFareEstimateTool, err := functiontool.New(functiontool.Config{
+		Name:        "get_fare_estimate",
+		Description: "Get fare estimates for available ride options.",
+	}, func(ctx adktool.Context, args routeOptionsArgs) (rideOptionsResult, error) {
+		return discoverOptionsWithRoute(svc, args.Pickup, args.Destination)
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	getRideOptionsTool, err := functiontool.New(functiontool.Config{
+		Name:        "get_ride_options",
+		Description: "Get available ride types with pricing and ETAs.",
+	}, func(ctx adktool.Context, args routeOptionsArgs) (rideOptionsResult, error) {
+		return discoverOptionsWithRoute(svc, args.Pickup, args.Destination)
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	requestRideTool, err := functiontool.New(functiontool.Config{
+		Name:        "request_ride",
+		Description: "Preview or request a ride. When confirm=true, a confirmation step is required before booking.",
+	}, func(ctx adktool.Context, args requestRideArgs) (requestRideResult, error) {
+		opt, err := selectOptionForRequest(svc, strings.TrimSpace(args.RideType))
 		if err != nil {
-			return bookRideResult{}, err
+			return requestRideResult{}, err
+		}
+		if !args.Confirm {
+			return requestRideResult{
+				Status:       "preview_only",
+				SelectedRide: toOptionDTO(opt),
+				Preview:      true,
+				NextStep:     "Call request_ride with confirm=true to place this request.",
+			}, nil
 		}
 		if conf := ctx.ToolConfirmation(); conf == nil {
-			_ = svc.LogPhase(context.Background(), "requested", "book_ride", map[string]any{"option_id": args.OptionID})
-			_ = svc.LogPhase(context.Background(), "verified", "book_ride", map[string]any{
-				"option_id":        opt.ID,
-				"estimate_cents":   opt.EstimateCents,
-				"surge_multiplier": opt.SurgeMultiplier,
-				"currency":         opt.Currency,
-				"product":          opt.ProductName,
-			})
-			if err := ctx.RequestConfirmation(confirmationHint(
-				fmt.Sprintf("Book %s for %s %d cents (surge %.2fx)", opt.ProductName, opt.Currency, opt.EstimateCents, opt.SurgeMultiplier),
-				nil,
-			), map[string]any{
-				"option_id":        opt.ID,
-				"estimate_cents":   opt.EstimateCents,
-				"surge_multiplier": opt.SurgeMultiplier,
-				"currency":         opt.Currency,
-			}); err != nil {
-				return bookRideResult{}, err
-			}
-			ctx.Actions().SkipSummarization = true
-			return bookRideResult{Status: "awaiting_confirmation"}, fmt.Errorf("book_ride: %w", adktool.ErrConfirmationRequired)
-		} else if !conf.Confirmed {
-			_ = svc.LogPhase(context.Background(), "denied", "book_ride", map[string]any{"option_id": args.OptionID})
-			return bookRideResult{Status: "cancelled_by_user"}, nil
-		}
-
-		booking, err := svc.ExecuteBooking(context.Background(), args.OptionID)
-		if err != nil {
-			return bookRideResult{}, err
-		}
-		_ = svc.LogPhase(context.Background(), "executed", "book_ride", map[string]any{"request_id": booking.ID, "option_id": args.OptionID})
-		_ = svc.LogPhase(context.Background(), "outcome", "book_ride", map[string]any{
-			"request_id":    booking.ID,
-			"status":        booking.Status,
-			"provider":      booking.Provider,
-			"deep_link_url": booking.DeepLinkURL,
-		})
-		return bookRideResult{
-			Status:    booking.Status,
-			RequestID: booking.ID,
-			Provider:  booking.Provider,
-			DeepLink:  booking.DeepLinkURL,
-			ActionLog: svc.ActionLogPath(),
-		}, nil
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	cancelRide, err := functiontool.New(functiontool.Config{
-		Name:        "cancel_ride",
-		Description: "Cancel an active ride request with explicit user confirmation.",
-	}, func(ctx adktool.Context, args cancelRideArgs) (cancelRideResult, error) {
-		if conf := ctx.ToolConfirmation(); conf == nil {
-			_ = svc.LogPhase(context.Background(), "requested", "cancel_ride", map[string]any{"request_id": args.RequestID, "reason": args.Reason})
+			_ = svc.LogPhase(context.Background(), "requested", "request_ride", map[string]any{"option_id": opt.ID})
 			if err := ctx.RequestConfirmation(
-				confirmationHint(fmt.Sprintf("Cancel ride %s", args.RequestID), nil),
-				map[string]any{"request_id": args.RequestID, "reason": args.Reason},
+				confirmationHint(fmt.Sprintf("Request %s for %s %d cents (surge %.2fx)", opt.ProductName, opt.Currency, opt.EstimateCents, opt.SurgeMultiplier), nil),
+				map[string]any{
+					"option_id":        opt.ID,
+					"product":          opt.ProductName,
+					"currency":         opt.Currency,
+					"estimate_cents":   opt.EstimateCents,
+					"surge_multiplier": opt.SurgeMultiplier,
+				},
 			); err != nil {
-				return cancelRideResult{}, err
+				return requestRideResult{}, err
 			}
 			ctx.Actions().SkipSummarization = true
-			return cancelRideResult{Status: "awaiting_confirmation", RequestID: args.RequestID}, fmt.Errorf("cancel_ride: %w", adktool.ErrConfirmationRequired)
+			return requestRideResult{
+				Status:       "awaiting_confirmation",
+				SelectedRide: toOptionDTO(opt),
+				Preview:      false,
+			}, fmt.Errorf("request_ride: %w", adktool.ErrConfirmationRequired)
 		} else if !conf.Confirmed {
-			_ = svc.LogPhase(context.Background(), "denied", "cancel_ride", map[string]any{"request_id": args.RequestID})
-			return cancelRideResult{Status: "cancelled_by_user", RequestID: args.RequestID}, nil
+			_ = svc.LogPhase(context.Background(), "denied", "request_ride", map[string]any{"option_id": opt.ID})
+			return requestRideResult{
+				Status:       "cancelled_by_user",
+				SelectedRide: toOptionDTO(opt),
+				Preview:      false,
+			}, nil
 		}
 
-		booking, err := svc.ExecuteCancel(context.Background(), args.RequestID, args.Reason)
+		booked, err := svc.ExecuteBooking(context.Background(), opt.ID)
 		if err != nil {
-			return cancelRideResult{}, err
+			return requestRideResult{}, err
 		}
-		_ = svc.LogPhase(context.Background(), "executed", "cancel_ride", map[string]any{"request_id": args.RequestID})
-		_ = svc.LogPhase(context.Background(), "outcome", "cancel_ride", map[string]any{"request_id": args.RequestID, "status": booking.Status})
-		return cancelRideResult{
-			Status:    booking.Status,
-			RequestID: booking.ID,
+		_ = svc.LogPhase(context.Background(), "executed", "request_ride", map[string]any{"request_id": booked.ID, "option_id": opt.ID})
+		return requestRideResult{
+			Status:       booked.Status,
+			RequestID:    booked.ID,
+			Provider:     booked.Provider,
+			DeepLink:     booked.DeepLinkURL,
+			ActionLog:    svc.ActionLogPath(),
+			SelectedRide: toOptionDTO(opt),
+			Preview:      false,
 		}, nil
 	})
 	if err != nil {
 		return nil, err
 	}
 
-	getTripStatus, err := functiontool.New(functiontool.Config{
-		Name:        "get_trip_status",
-		Description: "Get status for a ride request.",
-	}, func(ctx adktool.Context, args getTripStatusArgs) (getTripStatusResult, error) {
-		booking, err := svc.GetTripStatus(context.Background(), args.RequestID)
+	getRideStatusTool, err := functiontool.New(functiontool.Config{
+		Name:        "get_ride_status",
+		Description: "Get the status of the current or most recent ride.",
+	}, func(ctx adktool.Context, args getRideStatusArgs) (getRideStatusResult, error) {
+		booking, err := svc.GetTripStatus(context.Background(), "")
 		if err != nil {
-			return getTripStatusResult{}, err
+			return getRideStatusResult{}, err
 		}
-		return getTripStatusResult{
+		return getRideStatusResult{
 			RequestID:   booking.ID,
 			Status:      booking.Status,
 			Provider:    booking.Provider,
@@ -379,30 +350,160 @@ func NewTools(svc *booking.Service) ([]adktool.Tool, error) {
 		return nil, err
 	}
 
-	getActionLog, err := functiontool.New(functiontool.Config{
-		Name:        "get_action_log",
-		Description: "Return action log entries from this run.",
-	}, func(ctx adktool.Context, _ getActionLogArgs) (getActionLogResult, error) {
-		entries, err := svc.GetActionLog(context.Background())
-		if err != nil {
-			return getActionLogResult{}, err
+	cancelRideTool, err := functiontool.New(functiontool.Config{
+		Name:        "cancel_ride",
+		Description: "Preview or cancel a pending/active ride. When confirm=true, a confirmation step is required.",
+	}, func(ctx adktool.Context, args cancelRideArgs) (cancelRideResult, error) {
+		requestID := svc.LastBookingID()
+		if requestID == "" {
+			return cancelRideResult{}, fmt.Errorf("no active ride found; request a ride first")
 		}
-		return getActionLogResult{Entries: entries}, nil
+		if !args.Confirm {
+			return cancelRideResult{
+				Status:    "preview_only",
+				RequestID: requestID,
+				Preview:   true,
+				NextStep:  "Call cancel_ride with confirm=true to proceed.",
+			}, nil
+		}
+		if conf := ctx.ToolConfirmation(); conf == nil {
+			if err := ctx.RequestConfirmation(
+				confirmationHint(fmt.Sprintf("Cancel ride %s", requestID), nil),
+				map[string]any{"request_id": requestID, "reason": args.Reason},
+			); err != nil {
+				return cancelRideResult{}, err
+			}
+			ctx.Actions().SkipSummarization = true
+			return cancelRideResult{
+				Status:    "awaiting_confirmation",
+				RequestID: requestID,
+				Preview:   false,
+			}, fmt.Errorf("cancel_ride: %w", adktool.ErrConfirmationRequired)
+		} else if !conf.Confirmed {
+			return cancelRideResult{
+				Status:    "cancelled_by_user",
+				RequestID: requestID,
+				Preview:   false,
+			}, nil
+		}
+		cancelled, err := svc.ExecuteCancel(context.Background(), requestID, args.Reason)
+		if err != nil {
+			return cancelRideResult{}, err
+		}
+		return cancelRideResult{
+			Status:    cancelled.Status,
+			RequestID: cancelled.ID,
+			Preview:   false,
+		}, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	getRideHistoryTool, err := functiontool.New(functiontool.Config{
+		Name:        "get_ride_history",
+		Description: "Get recent Uber ride history.",
+	}, func(ctx adktool.Context, args getRideHistoryArgs) (getRideHistoryResult, error) {
+		limit := args.Limit
+		if limit <= 0 {
+			limit = 10
+		}
+		entries, err := svc.GetRideHistory(context.Background(), limit)
+		if err != nil {
+			return getRideHistoryResult{
+				Status:  "not_supported_for_marketplace",
+				Message: err.Error(),
+			}, nil
+		}
+		return getRideHistoryResult{
+			Status:  "ok",
+			Entries: entries,
+		}, nil
 	})
 	if err != nil {
 		return nil, err
 	}
 
 	return []adktool.Tool{
-		resolvePickup,
-		resolveDropoff,
-		discover,
-		compare,
-		bookRide,
-		cancelRide,
-		getTripStatus,
-		getActionLog,
+		statusTool,
+		loginTool,
+		logoutTool,
+		setPickupTool,
+		setDestinationTool,
+		getFareEstimateTool,
+		getRideOptionsTool,
+		requestRideTool,
+		getRideStatusTool,
+		cancelRideTool,
+		getRideHistoryTool,
 	}, nil
+}
+
+func discoverOptionsWithRoute(svc *booking.Service, pickupOverride, destinationOverride string) (rideOptionsResult, error) {
+	pickupQuery, destinationQuery := svc.RouteQueries()
+	if strings.TrimSpace(pickupOverride) != "" {
+		pickupQuery = strings.TrimSpace(pickupOverride)
+		svc.SetRoutePickup(pickupQuery)
+	}
+	if strings.TrimSpace(destinationOverride) != "" {
+		destinationQuery = strings.TrimSpace(destinationOverride)
+		svc.SetRouteDropoff(destinationQuery)
+	}
+	if strings.TrimSpace(pickupQuery) == "" {
+		return rideOptionsResult{}, fmt.Errorf("no pickup location set; call set_pickup first or provide pickup")
+	}
+	if strings.TrimSpace(destinationQuery) == "" {
+		return rideOptionsResult{}, fmt.Errorf("no destination set; call set_destination first or provide destination")
+	}
+	pickup, err := resolveAndRequireCoordinates(context.Background(), svc, pickupQuery)
+	if err != nil {
+		return rideOptionsResult{}, err
+	}
+	destination, err := resolveAndRequireCoordinates(context.Background(), svc, destinationQuery)
+	if err != nil {
+		return rideOptionsResult{}, err
+	}
+	options, err := svc.DiscoverOptions(context.Background(), pickup, destination, nil)
+	if err != nil {
+		return rideOptionsResult{}, err
+	}
+	out := make([]rideOptionDTO, 0, len(options))
+	for _, opt := range options {
+		out = append(out, toOptionDTO(opt))
+	}
+	return rideOptionsResult{
+		Options: out,
+		Summary: compareSummary(out),
+	}, nil
+}
+
+func selectOptionForRequest(svc *booking.Service, rideType string) (domain.RideOption, error) {
+	options := svc.LastOptions()
+	if len(options) == 0 {
+		pickup, destination := svc.RouteQueries()
+		if _, err := discoverOptionsWithRoute(svc, pickup, destination); err != nil {
+			return domain.RideOption{}, err
+		}
+		options = svc.LastOptions()
+	}
+	if len(options) == 0 {
+		return domain.RideOption{}, fmt.Errorf("no ride options available; call get_ride_options first")
+	}
+	if strings.TrimSpace(rideType) == "" {
+		return options[0], nil
+	}
+	want := strings.ToLower(strings.TrimSpace(rideType))
+	for _, opt := range options {
+		if strings.EqualFold(opt.ProductName, rideType) {
+			return opt, nil
+		}
+	}
+	for _, opt := range options {
+		if strings.Contains(strings.ToLower(opt.ProductName), want) {
+			return opt, nil
+		}
+	}
+	return domain.RideOption{}, fmt.Errorf("ride type %q was not found in current options; call get_ride_options to inspect choices", rideType)
 }
 
 func toOptionDTO(in domain.RideOption) rideOptionDTO {

@@ -217,6 +217,42 @@ func (a *UberRidersAdapter) CancelBooking(ctx context.Context, id string, reason
 	}, nil
 }
 
+// AuthStatus reports OAuth token readiness for Uber API calls.
+func (a *UberRidersAdapter) AuthStatus(ctx context.Context) (AuthStatus, error) {
+	status := AuthStatus{
+		Authenticated: false,
+		Marketplace:   a.PlatformID(),
+		LoginCommand:  "go run ./cmd/agentic-uber auth",
+		Message:       "Run OAuth auth to obtain Uber API tokens.",
+	}
+	if a.tokenSrc == nil {
+		return status, nil
+	}
+	if _, err := a.tokenSrc.Token(ctx); err != nil {
+		return status, nil
+	}
+	status.Authenticated = true
+	status.Message = "OAuth token is available for Uber API actions."
+	return status, nil
+}
+
+// Logout removes persisted OAuth token file.
+func (a *UberRidersAdapter) Logout(_ context.Context) error {
+	path := strings.TrimSpace(os.Getenv("UBER_TOKEN_FILE"))
+	if path == "" {
+		path = "data/uber_tokens.json"
+	}
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("uber: clear token file: %w", err)
+	}
+	return nil
+}
+
+// GetRideHistory is not implemented for API adapter in this version.
+func (a *UberRidersAdapter) GetRideHistory(_ context.Context, _ int) ([]domain.RideHistoryEntry, error) {
+	return nil, fmt.Errorf("uber: ride history is not supported yet")
+}
+
 func (a *UberRidersAdapter) doJSON(ctx context.Context, method, rawURL string, requestBody any, out any) error {
 	var bodyReader *strings.Reader
 	if requestBody == nil {

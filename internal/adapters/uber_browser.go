@@ -62,13 +62,16 @@ func NewUberBrowserAdapterFromEnv(resolver location.Resolver) (*UberBrowserAdapt
 		timeoutMS = 45000
 	}
 	runtime, err := newUberBrowserRuntime(uberBrowserRuntimeConfig{
-		Provider:   envOr("UBER_BROWSER_RUNTIME", "browser-use-cloud"),
-		LoginURL:   envOr("UBER_BROWSER_LOGIN_URL", "https://m.uber.com/go/home"),
-		Timeout:    time.Duration(timeoutMS) * time.Millisecond,
-		MaxRetries: envInt("UBER_BROWSER_MAX_RETRIES", 2),
-		Endpoint:   envOr("BROWSER_USE_MCP_ENDPOINT", "https://api.browser-use.com/v3/mcp"),
-		APIKey:     envOr("BROWSER_USE_API_KEY", ""),
-		Model:      envOr("BROWSER_USE_MODEL", "gpt-5.4-mini"),
+		Provider:    envOr("UBER_BROWSER_RUNTIME", "playwright-mcp"),
+		LoginURL:    envOr("UBER_BROWSER_LOGIN_URL", "https://m.uber.com/go/home"),
+		Timeout:     time.Duration(timeoutMS) * time.Millisecond,
+		MaxRetries:  envInt("UBER_BROWSER_MAX_RETRIES", 2),
+		Endpoint:    envOr("BROWSER_USE_MCP_ENDPOINT", "https://api.browser-use.com/v3/mcp"),
+		APIKey:      envOr("BROWSER_USE_API_KEY", ""),
+		Model:       envOr("BROWSER_USE_MODEL", "gpt-5.4-mini"),
+		Command:     envOr("PLAYWRIGHT_MCP_COMMAND", "node"),
+		CommandArgs: strings.Fields(envOr("PLAYWRIGHT_MCP_ARGS", "./mcp/uber-server/dist/index.js")),
+		Executable:  envOr("PLAYWRIGHT_MCP_EXECUTABLE_PATH", ""),
 	})
 	if err != nil {
 		return nil, err
@@ -312,6 +315,52 @@ func (a *UberBrowserAdapter) CancelBooking(ctx context.Context, id string, reaso
 		CancelReason: defaultIfEmpty(res.Booking.CancelReason, reason),
 		LastUpdated:  time.Now().UTC(),
 	}, nil
+}
+
+// AuthStatus reports whether browser-auth completed successfully.
+func (a *UberBrowserAdapter) AuthStatus(_ context.Context) (AuthStatus, error) {
+	status := AuthStatus{
+		Authenticated: false,
+		Marketplace:   a.PlatformID(),
+		LoginCommand:  "go run ./cmd/agentic-uber browser-auth",
+		Message:       "Run browser-auth and complete sign-in in the opened browser session.",
+	}
+	session, err := a.sessionStore.Load()
+	if err != nil {
+		if os.IsNotExist(err) {
+			return status, nil
+		}
+		return status, err
+	}
+	stage := strings.TrimSpace(stringFromAny(session.Artifacts.Metadata["auth_stage"]))
+	liveURL := strings.TrimSpace(stringFromAny(session.Artifacts.Metadata["browser_use_live_url"]))
+	status.LiveURL = liveURL
+	if strings.EqualFold(stage, "ready") {
+		status.Authenticated = true
+		status.Message = "Browser session is ready for authenticated Uber actions."
+		return status, nil
+	}
+	if liveURL != "" {
+		status.Message = "Browser sign-in is pending. Complete sign-in in the live browser URL, then retry."
+	}
+	return status, nil
+}
+
+// Logout clears persisted browser session artifacts.
+func (a *UberBrowserAdapter) Logout(_ context.Context) error {
+	path := a.sessionStore.Path()
+	if strings.TrimSpace(path) == "" {
+		return nil
+	}
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("uber-browser: clear browser session: %w", err)
+	}
+	return nil
+}
+
+// GetRideHistory is not supported by the browser adapter yet.
+func (a *UberBrowserAdapter) GetRideHistory(_ context.Context, _ int) ([]domain.RideHistoryEntry, error) {
+	return nil, fmt.Errorf("uber-browser: ride history is not supported yet")
 }
 
 func deepLinkFromBookingID(bookingID string) string {

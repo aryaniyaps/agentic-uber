@@ -1,16 +1,29 @@
 {
-    "mcpServers": {
-      "adk-docs-mcp": {
-        "command": "uvx",
-        "args": [
-          "--from",
-          "mcpdoc",
-          "mcpdoc",
-          "--urls",
-          "AgentDevelopmentKit:https://adk.dev/llms.txt",
-          "--transport",
-          "stdio"
-        ]
+  "mcpServers": {
+    "adk-docs-mcp": {
+      "command": "uvx",
+      "args": [
+        "--from",
+        "mcpdoc",
+        "mcpdoc",
+        "--urls",
+        "AgentDevelopmentKit:https://adk.dev/llms.txt",
+        "--transport",
+        "stdio"
+      ]
+    },
+    "uber": {
+      "command": "node",
+      "args": [
+        "./mcp/uber-server/dist/index.js"
+      ],
+      "env": {
+        "MARKETPLACE": "uber-browser",
+        "UBER_BROWSER_RUNTIME": "playwright-mcp",
+        "PLAYWRIGHT_MCP_COMMAND": "node",
+        "PLAYWRIGHT_MCP_ARGS": "./mcp/uber-server/dist/index.js",
+        "PLAYWRIGHT_MCP_EXECUTABLE_PATH": "/usr/bin/chromium"
       }
     }
   }
+}
