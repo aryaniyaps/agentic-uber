@@ -397,6 +397,22 @@ async function handleSetDestination(address: string) {
   return ok(`Destination set to: ${address}`);
 }
 
+async function clickFirstVisibleOrEnter(
+  page: Page,
+  selector: string,
+  fallbackInput: { press(key: string): Promise<void> }
+) {
+  const matches = await page.$$(selector);
+  for (const match of matches) {
+    if (!(await match.isVisible().catch(() => false))) {
+      continue;
+    }
+    await match.click();
+    return;
+  }
+  await fallbackInput.press("Enter");
+}
+
 async function handleGetFareEstimate(
   pickupOverride?: string,
   destinationOverride?: string,
@@ -434,16 +450,12 @@ async function handleGetFareEstimate(
     await page.waitForTimeout(1500);
 
     // Select first suggestion
-    const pickupSuggestion = await page.$(
-      '[data-testid="suggestion"], [role="option"], [class*="suggestion"], li[class*="result"]'
+    await clickFirstVisibleOrEnter(
+      page,
+      '[data-testid="suggestion"], [role="option"], [class*="suggestion"], li[class*="result"]',
+      pickupInput
     );
-    if (pickupSuggestion) {
-      await pickupSuggestion.click();
-      await page.waitForTimeout(1000);
-    } else {
-      await pickupInput.press("Enter");
-      await page.waitForTimeout(1000);
-    }
+    await page.waitForTimeout(1000);
 
     // Enter destination
     const destInput = await page.waitForSelector(
@@ -455,16 +467,12 @@ async function handleGetFareEstimate(
     await page.waitForTimeout(1500);
 
     // Select first suggestion
-    const destSuggestion = await page.$(
-      '[data-testid="suggestion"], [role="option"], [class*="suggestion"], li[class*="result"]'
+    await clickFirstVisibleOrEnter(
+      page,
+      '[data-testid="suggestion"], [role="option"], [class*="suggestion"], li[class*="result"]',
+      destInput
     );
-    if (destSuggestion) {
-      await destSuggestion.click();
-      await page.waitForTimeout(1000);
-    } else {
-      await destInput.press("Enter");
-      await page.waitForTimeout(1000);
-    }
+    await page.waitForTimeout(1000);
 
     // Wait for fare estimates to load
     await page.waitForTimeout(3000);
@@ -597,14 +605,11 @@ async function handleRequestRide(
     await pickupInput.fill(pickup);
     await page.waitForTimeout(1500);
 
-    const pickupSuggestion = await page.$(
-      '[data-testid="suggestion"], [role="option"], [class*="suggestion"]'
+    await clickFirstVisibleOrEnter(
+      page,
+      '[data-testid="suggestion"], [role="option"], [class*="suggestion"]',
+      pickupInput
     );
-    if (pickupSuggestion) {
-      await pickupSuggestion.click();
-    } else {
-      await pickupInput.press("Enter");
-    }
     await page.waitForTimeout(1000);
 
     // Enter destination
@@ -616,14 +621,11 @@ async function handleRequestRide(
     await destInput.fill(destination);
     await page.waitForTimeout(1500);
 
-    const destSuggestion = await page.$(
-      '[data-testid="suggestion"], [role="option"], [class*="suggestion"]'
+    await clickFirstVisibleOrEnter(
+      page,
+      '[data-testid="suggestion"], [role="option"], [class*="suggestion"]',
+      destInput
     );
-    if (destSuggestion) {
-      await destSuggestion.click();
-    } else {
-      await destInput.press("Enter");
-    }
     await page.waitForTimeout(3000);
 
     // Select ride type
