@@ -413,6 +413,25 @@ async function clickFirstVisibleOrEnter(
   await fallbackInput.press("Enter");
 }
 
+async function clickFirstVisible(page: Page, selector: string): Promise<boolean> {
+  const matches = await page.$$(selector);
+  for (const match of matches) {
+    if (!(await match.isVisible().catch(() => false))) {
+      continue;
+    }
+    await match.click();
+    return true;
+  }
+  return false;
+}
+
+function parseFareCents(text?: string): number {
+  const normalized = text?.replace(/,/g, "").trim() ?? "";
+  const match = normalized.match(/(?:[$₹€£]|USD|INR|EUR|GBP)?\s*(\d+(?:\.\d{1,2})?)/i);
+  if (!match) return 0;
+  return Math.round(Number(match[1]) * 100);
+}
+
 async function handleGetFareEstimate(
   pickupOverride?: string,
   destinationOverride?: string,
@@ -473,6 +492,9 @@ async function handleGetFareEstimate(
       destInput
     );
     await page.waitForTimeout(1000);
+    if (await clickFirstVisible(page, 'button:has-text("See prices"), a:has-text("See prices")')) {
+      await page.waitForTimeout(5000);
+    }
 
     // Wait for fare estimates to load
     await page.waitForTimeout(3000);
@@ -522,28 +544,54 @@ async function handleGetFareEstimate(
         return main?.textContent?.trim().slice(0, 1000) ?? "";
       });
       return ok(
-        `Fare estimate page loaded for route:\n  From: ${pickup}\n  To: ${destination}\n\nPage content:\n${pageText}\n\nURL: ${page.url()}`
+        JSON.stringify(
+          {
+            options: [
+              {
+                option_id: "uber-web-preview",
+                product: "Uber Web (preview)",
+                currency: "USD",
+                estimate_cents: 0,
+                fare_text: "Fare was not exposed in a parsable card; review final pricing in Uber.",
+              },
+            ],
+            summary: {
+              count: 1,
+              pricing_status: "unavailable",
+              page_url: page.url(),
+              page_text: pageText,
+            },
+          },
+          null,
+          2
+        )
       );
     }
 
-    const lines = [
-      `**Fare Estimates**`,
-      `From: ${pickup}`,
-      `To: ${destination}\n`,
-    ];
+    const options = fares
+      .map((f: { type?: string; price?: string; eta?: string; description?: string }, i: number) => ({
+        option_id: `uber-web-${i + 1}`,
+        product: f.type || f.description || "Uber Web",
+        currency: f.price?.includes("₹") ? "INR" : "USD",
+        estimate_cents: parseFareCents(f.price),
+        fare_text: f.price || "",
+        eta_seconds: parseFareCents(f.eta) > 0 ? parseFareCents(f.eta) * 60 / 100 : 0,
+      }))
+      .filter((option) => option.product || option.fare_text);
 
-    fares.forEach((f: { type?: string; price?: string; eta?: string; description?: string }, i: number) => {
-      if (f.type || f.price) {
-        lines.push(
-          `${i + 1}. ${f.type || "Option"}\n` +
-          `   Price: ${f.price || "N/A"}\n` +
-          (f.eta ? `   ETA: ${f.eta}\n` : "") +
-          (f.description ? `   ${f.description}\n` : "")
-        );
-      }
-    });
-
-    return ok(lines.join("\n"));
+    return ok(
+      JSON.stringify(
+        {
+          options,
+          summary: {
+            count: options.length,
+            page_url: page.url(),
+          },
+        },
+        null,
+        2
+      )
+    );
   }, headless);
 }
 

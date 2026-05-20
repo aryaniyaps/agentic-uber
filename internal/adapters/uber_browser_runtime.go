@@ -770,7 +770,7 @@ func normalizeRuntimeOptions(payload map[string]any) ([]browserRuntimeOption, er
 				opt.EstimateCents = cents
 			}
 		}
-		if strings.TrimSpace(opt.ProductName) == "" || opt.EstimateCents <= 0 {
+		if strings.TrimSpace(opt.ProductName) == "" {
 			continue
 		}
 		if strings.TrimSpace(opt.ID) == "" {
