@@ -1,3 +1,5 @@
+![Agentic Uber](banner.png)
+
 # Agentic Uber
 
 **Internship take-home:** an AI agent that books Uber rides end-to-end — discover options, compare prices, book, track, and cancel — with a swappable marketplace layer, tool-level confirmation gates, and a full audit trail.
@@ -27,7 +29,7 @@ On startup the CLI prints the active log path, e.g. `action log: .../logs/runs/2
 
 - **Go 1.25** + [**Google ADK for Go**](https://adk.dev) — `LlmAgent`, ADK **console** / **web** launchers (`full.NewLauncher()`), in-memory sessions
 - **LLM** — pluggable via [`internal/model`](internal/model/factory.go): OpenCode (default), OpenAI, or Gemini (`LLM_PROVIDER` in `.env`)
-- **Geocoding** — Google Geocoding API (pickup/destination normalization)
+- **Geocoding** — Google Geocoding API (pickup/destination normalization, not needed for browser based flow)
 - **Playwright MCP** — local MCP server ([`mcp/uber-server`](mcp/uber-server/)) exposing browser tools (`login`, `get_ride_options`, `request_ride`, …); Go loads it via ADK `mcptoolset` when `MARKETPLACE=uber-browser`
 - **CloakBrowser** — Patchright’s bundled Chromium (not stock Chrome) for m.uber.com automation; installed with `npx patchright install chromium`
 - **Uber integration (default)** — `uber-browser` adapter orchestrates MCP + **m.uber.com** for real fares and booking
