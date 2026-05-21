@@ -8,7 +8,7 @@
 
 **Reviewers:** start with **[SUBMISSION.md](SUBMISSION.md)** (3‑minute path, transcript ↔ log map, what to skip).
 
-**Video demo:** [Agentic ride booking](https://www.youtube.com/watch?v=UJohBP8uclA) (unlisted walkthrough — discover, compare, book, track, cancel).
+**Video demo:** [Agentic ride booking](https://www.youtube.com/watch?v=UJohBP8uclA) (unlisted walkthrough — discover, book, cancel).
 
 ## What you’re reviewing
 
