@@ -8,6 +8,8 @@
 
 **Reviewers:** start with **[SUBMISSION.md](SUBMISSION.md)** (3‑minute path, transcript ↔ log map, what to skip).
 
+**Video demo:** [Agentic ride booking](https://www.youtube.com/watch?v=UJohBP8uclA) (unlisted walkthrough — discover, compare, book, track, cancel).
+
 ## What you’re reviewing
 
 
@@ -24,6 +26,7 @@
 
 | Artifact                               | Location                                                                                                             |
 | -------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| **Video demo** (unlisted)              | [YouTube — agentic ride booking](https://www.youtube.com/watch?v=UJohBP8uclA)                                        |
 | **This repo**                          | Source + setup                                                                                                       |
 | **1-page marketplace swap writeup**    | `[MARKETPLACE_SWAP.md](MARKETPLACE_SWAP.md)` — what changes for Lyft vs Zocdoc, what breaks first in prod            |
 | **Session transcripts** (demo chats)   | `[docs/transcripts/](docs/transcripts/)` — export console/web conversations here                                     |
