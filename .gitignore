@@ -22,8 +22,5 @@ mcp/uber-server/inspect-*.png
 mcp/uber-server/probe-*.png
 mcp/uber-server/probe-output/
 
-# Action logs
-logs/runs/
-
 # Local TS MCP dependencies
 mcp/uber-server/node_modules/

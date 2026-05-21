@@ -15,7 +15,7 @@ Exported **ADK web UI** session JSON from successful demo runs (`MARKETPLACE=ube
 
 - **Format:** ADK web session export (JSON). Open in the ADK UI replay/import if available, or search for `"functionCall"` / `"text"` fields.
 - **Session IDs:** `1_happy_path` and `2_cancellation` share web session `6bb091bc-0dfd-452e-9e8d-ee419bf296d0`. `3_price_comparision` uses `2b227f6f-…` on server run `20260521T054301Z`. `4_bad_address` exports web session `1a6800ca-…` (same server process as #3 for `status` only); the matching **tool audit** for the fictional-address route is in the earlier run `20260521T052521Z.jsonl`.
-- **Tool audit:** JSONL files live under [`logs/runs/`](../../logs/runs/) (gitignored locally). `status` in a transcript may point at the current server log path; use the table above to find the lines that match each scenario.
+- **Tool audit:** JSONL files live under [`logs/runs/`](../../logs/runs/). `status` in a transcript may point at the current server log path; use the table above to find the lines that match each scenario.
 
 ## Capture new transcripts
 
