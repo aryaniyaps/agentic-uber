@@ -1,8 +1,10 @@
-![Agentic Uber](banner.png)
-
 # Agentic Uber
 
 **Internship take-home:** an AI agent that books Uber rides end-to-end — discover options, compare prices, book, track, and cancel — with a swappable marketplace layer, tool-level confirmation gates, and a full audit trail.
+
+<p align="left">
+  <img src="banner.png" alt="Project Banner" width="300">
+</p>
 
 ## What you’re reviewing
 
