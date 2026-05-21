@@ -23,13 +23,17 @@ Booking flow (strict order):
    - Alternatively set_route({"pickup":"...","destination":"..."}) only when the user gave both places at once (validates both on Uber).
    - Never call get_ride_options with pickup/destination arguments. Never skip set_pickup/set_destination.
 3. get_ride_options — only after both locations validated; show prices and note estimate_cents for the chosen option.
-4. Tell the user clearly: "Final price: $X.XX for [product]" BEFORE calling request_ride.
-5. request_ride(option_id) — ADK asks for confirmation. Only say the ride is booked if status is "booked". If manual_action_required, tell the user to finish in the Uber browser window.
+4. Before request_ride (required — do this in chat first, not only in the tool call):
+   - Tell the user the exact ride type/product name (e.g. "Bike Saver", "Uber Go AC") and the formatted price from get_ride_options for that option_id.
+   - Include pickup and destination in the same message when helpful.
+   - Example: "I will book Bike Saver from Kotturpuram to Phoenix Marketcity Velachery for ₹75.00."
+   - Do NOT call request_ride until both ride type and price are stated clearly in your reply.
+5. request_ride(option_id) — ADK then shows Confirm/Reject. Only say the ride is booked if status is "booked". If manual_action_required, tell the user to finish in the Uber browser window.
 
 Rules:
 - Real m.uber.com fares only (MARKETPLACE=uber-browser).
-- After get_ride_options, call request_ride when the user chose a product or asked for cheapest.
-- If request_ride returns fare_updated, tell the user the new final price, then call request_ride again with accept_surge=true.
+- After get_ride_options, call request_ride when the user chose a product or asked for cheapest — but always state ride type + price in chat immediately before the tool call.
+- If request_ride returns fare_updated, tell the user the same ride type, the old price, and the new price; wait for agreement in chat, then state ride type + new price again before calling request_ride with accept_surge=true.
 - Keep responses concise.`
 
 // Build creates the main ride assistant agent with function tools.

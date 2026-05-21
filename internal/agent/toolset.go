@@ -439,7 +439,7 @@ func NewTools(svc *booking.Service) ([]adktool.Tool, error) {
 
 	requestRideTool, err := functiontool.New(functiontool.Config{
 		Name:                "request_ride",
-		Description:         "Book a ride for option_id on m.uber.com. State the final price in chat before calling this tool; ADK then shows Confirm/Reject buttons.",
+		Description:         "Book a ride for option_id on m.uber.com. In chat first, tell the user the ride type/product name and formatted price from get_ride_options, then call this tool; ADK then shows Confirm/Reject buttons.",
 		RequireConfirmation: true,
 	}, func(ctx adktool.Context, args requestRideArgs) (requestRideResult, error) {
 		logToolRequested(svc, ctx, "request_ride", args)
@@ -505,7 +505,8 @@ func NewTools(svc *booking.Service) ([]adktool.Tool, error) {
 					SurgeMultiplier:       surge.Update.SurgeMultiplier,
 					Preview:               false,
 					NextStep: fmt.Sprintf(
-						"Final price is now %s (was %s, surge %.2fx). Tell the user this new total, then call request_ride with accept_surge=true and option_id=%q.",
+						"Fares increased for %s: now %s (was %s, surge %.2fx). Tell the user the ride type and new price in chat, then call request_ride with accept_surge=true and option_id=%q.",
+						opt.ProductName,
 						updatedPrice,
 						formatMoney(surge.Update.OriginalEstimateCents, surge.Update.Currency),
 						surge.Update.SurgeMultiplier,

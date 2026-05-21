@@ -143,7 +143,7 @@ Typical `uber-browser` flow:
 1. `status` / `login` — session check
 2. `set_pickup` / `set_destination`
 3. `get_ride_options` — real m.uber.com fares
-4. User picks a product; agent states **final price** in chat
+4. User picks a product; agent states **ride type and final price** in chat (before the tool call)
 5. `request_ride` — ADK confirmation gate (type **yes** in web UI)
 6. `get_ride_status` / `cancel_ride` as needed
 

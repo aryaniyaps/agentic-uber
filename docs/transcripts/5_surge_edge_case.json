@@ -1,0 +1,427 @@
+{
+  "id": "8fb0cf7e-dd73-451f-80a6-6367803f1553",
+  "appName": "ride_agent",
+  "userId": "user",
+  "lastUpdateTime": 1779344588,
+  "events": [
+    {
+      "id": "0f239990-94ab-4871-9f39-2e0d67e570f3",
+      "invocationId": "e-afbc62b2-9af9-484e-aab0-e516da71f738",
+      "author": "user",
+      "groundingMetadata": null,
+      "usageMetadata": null,
+      "actions": {
+        "stateDelta": {},
+        "artifactDelta": {}
+      },
+      "content": {
+        "role": "user",
+        "parts": [
+          {
+            "text": "hi book me a cab from chennai airport to pheonix marketcity velachery"
+          }
+        ]
+      }
+    },
+    {
+      "id": "cb4f913b-3b99-4acc-8889-fdaf1e14bbce",
+      "invocationId": "e-afbc62b2-9af9-484e-aab0-e516da71f738",
+      "author": "ride_agent",
+      "groundingMetadata": null,
+      "usageMetadata": {
+        "candidatesTokenCount": 12,
+        "promptTokenCount": 993,
+        "totalTokenCount": 1005
+      },
+      "turnComplete": true,
+      "finishReason": "STOP",
+      "actions": {
+        "stateDelta": {},
+        "artifactDelta": {}
+      },
+      "content": {
+        "role": "model",
+        "parts": [
+          {
+            "functionCall": {
+              "id": "call_KyIhPJVPd6K108BJhOJvVzoC",
+              "name": "status",
+              "args": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "b10da3d5-a8dc-4884-b1e9-f7d8c0bba375",
+      "invocationId": "e-afbc62b2-9af9-484e-aab0-e516da71f738",
+      "author": "ride_agent",
+      "groundingMetadata": null,
+      "usageMetadata": null,
+      "actions": {
+        "stateDelta": {},
+        "artifactDelta": {}
+      },
+      "content": {
+        "role": "user",
+        "parts": [
+          {
+            "functionResponse": {
+              "id": "call_KyIhPJVPd6K108BJhOJvVzoC",
+              "name": "status",
+              "response": {
+                "action_log_path": "C:\\Users\\aryan\\ai-projects\\agentic-uber\\logs\\runs\\20260521T054301Z.jsonl",
+                "authenticated": true,
+                "destination": "Saravana Stores T Nagar, Chennai, Tamil Nadu",
+                "login_command": "go run ./cmd/agentic-uber browser-auth",
+                "marketplace": "uber-browser",
+                "message": "Browser session is ready. Playwright reuses saved cookies across runs until sign-in expires.",
+                "pickup": "Kotturpuram, Chennai, Tamil Nadu",
+                "run_id": "20260521T054301Z-19ce7a03-4d37-414c-bc58-8eaa84083910"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "982e7dec-6cf0-46b5-bf94-641b5a2d3e0a",
+      "invocationId": "e-afbc62b2-9af9-484e-aab0-e516da71f738",
+      "author": "ride_agent",
+      "groundingMetadata": null,
+      "usageMetadata": {
+        "candidatesTokenCount": 38,
+        "promptTokenCount": 1155,
+        "totalTokenCount": 1193
+      },
+      "turnComplete": true,
+      "finishReason": "STOP",
+      "actions": {
+        "stateDelta": {},
+        "artifactDelta": {}
+      },
+      "content": {
+        "role": "model",
+        "parts": [
+          {
+            "functionCall": {
+              "id": "call_5MA9wip4TB8T1Fi2TS7ulsII",
+              "name": "set_route",
+              "args": {
+                "destination": "Phoenix Marketcity Velachery, Chennai, Tamil Nadu",
+                "pickup": "Chennai Airport, Chennai, Tamil Nadu"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "3cf7b93e-43d5-48c1-92f0-509cfcde862e",
+      "invocationId": "e-afbc62b2-9af9-484e-aab0-e516da71f738",
+      "author": "ride_agent",
+      "groundingMetadata": null,
+      "usageMetadata": null,
+      "actions": {
+        "stateDelta": {},
+        "artifactDelta": {}
+      },
+      "content": {
+        "role": "user",
+        "parts": [
+          {
+            "functionResponse": {
+              "id": "call_5MA9wip4TB8T1Fi2TS7ulsII",
+              "name": "set_route",
+              "response": {
+                "destination": "Phoenix Marketcity Velachery, Chennai, Tamil Nadu",
+                "pickup": "Chennai Airport, Chennai, Tamil Nadu",
+                "status": "ok"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "a7cafb7a-814a-470b-a339-8074608e94a2",
+      "invocationId": "e-afbc62b2-9af9-484e-aab0-e516da71f738",
+      "author": "ride_agent",
+      "groundingMetadata": null,
+      "usageMetadata": {
+        "candidatesTokenCount": 15,
+        "promptTokenCount": 1234,
+        "totalTokenCount": 1249
+      },
+      "turnComplete": true,
+      "finishReason": "STOP",
+      "actions": {
+        "stateDelta": {},
+        "artifactDelta": {}
+      },
+      "content": {
+        "role": "model",
+        "parts": [
+          {
+            "functionCall": {
+              "id": "call_idrrdPvfkR1OELgACRjdT9eE",
+              "name": "get_ride_options",
+              "args": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "995cff47-59b0-43b4-a356-5a85b349eee2",
+      "invocationId": "e-afbc62b2-9af9-484e-aab0-e516da71f738",
+      "author": "ride_agent",
+      "groundingMetadata": null,
+      "usageMetadata": null,
+      "actions": {
+        "stateDelta": {},
+        "artifactDelta": {}
+      },
+      "content": {
+        "role": "user",
+        "parts": [
+          {
+            "functionResponse": {
+              "id": "call_idrrdPvfkR1OELgACRjdT9eE",
+              "name": "get_ride_options",
+              "response": {
+                "options": [
+                  {
+                    "currency": "INR",
+                    "estimate_cents": 14900,
+                    "option_id": "uber-web-1",
+                    "product": "Uber Go ACPerson",
+                    "surge_multiplier": 1
+                  },
+                  {
+                    "currency": "INR",
+                    "estimate_cents": 15400,
+                    "option_id": "uber-web-2",
+                    "product": "AutoPerson",
+                    "surge_multiplier": 1
+                  },
+                  {
+                    "currency": "INR",
+                    "estimate_cents": 16900,
+                    "option_id": "uber-web-5",
+                    "product": "Go SedanPerson",
+                    "surge_multiplier": 1
+                  },
+                  {
+                    "currency": "INR",
+                    "estimate_cents": 17900,
+                    "option_id": "uber-web-4",
+                    "product": "Premier ACPerson",
+                    "surge_multiplier": 1
+                  },
+                  {
+                    "currency": "INR",
+                    "estimate_cents": 36400,
+                    "option_id": "uber-web-3",
+                    "product": "UberXL",
+                    "surge_multiplier": 1
+                  }
+                ],
+                "summary": {
+                  "cheapest_option_id": "uber-web-1",
+                  "count": 5,
+                  "fastest_option_id": "uber-web-1",
+                  "has_surge_pricing": false,
+                  "highest_surge_multiplier": 1
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "ab8cd520-7b39-43f1-b166-25e9291065cb",
+      "invocationId": "e-afbc62b2-9af9-484e-aab0-e516da71f738",
+      "author": "ride_agent",
+      "groundingMetadata": null,
+      "usageMetadata": {
+        "candidatesTokenCount": 22,
+        "promptTokenCount": 1467,
+        "totalTokenCount": 1489
+      },
+      "turnComplete": true,
+      "finishReason": "STOP",
+      "actions": {
+        "stateDelta": {},
+        "artifactDelta": {}
+      },
+      "content": {
+        "role": "model",
+        "parts": [
+          {
+            "functionCall": {
+              "id": "call_PO2s7bBjUjE4XkfERHuEdKPD",
+              "name": "request_ride",
+              "args": {
+                "option_id": "uber-web-1"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "e1c5636e-948c-46ef-8c0a-3cecd8f29b3d",
+      "invocationId": "e-afbc62b2-9af9-484e-aab0-e516da71f738",
+      "author": "ride_agent",
+      "longRunningToolIds": [
+        "adk-b221dadd-1daf-4a7e-b867-3ca7f80bb32d"
+      ],
+      "groundingMetadata": null,
+      "usageMetadata": null,
+      "actions": {
+        "stateDelta": {},
+        "artifactDelta": {}
+      },
+      "content": {
+        "role": "model",
+        "parts": [
+          {
+            "functionCall": {
+              "id": "adk-b221dadd-1daf-4a7e-b867-3ca7f80bb32d",
+              "name": "adk_request_confirmation",
+              "args": {
+                "originalFunctionCall": {
+                  "id": "call_PO2s7bBjUjE4XkfERHuEdKPD",
+                  "args": {
+                    "option_id": "uber-web-1"
+                  },
+                  "name": "request_ride"
+                },
+                "toolConfirmation": {
+                  "hint": "Please approve or reject the tool call request_ride() by responding with a FunctionResponse with an expected ToolConfirmation payload.",
+                  "confirmed": false,
+                  "payload": null
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "d4834f7e-342e-4d1d-a28a-9aaedf3dd87f",
+      "invocationId": "e-afbc62b2-9af9-484e-aab0-e516da71f738",
+      "author": "ride_agent",
+      "groundingMetadata": null,
+      "usageMetadata": null,
+      "actions": {
+        "stateDelta": {},
+        "artifactDelta": {},
+        "skipSummarization": true
+      },
+      "content": {
+        "role": "user",
+        "parts": [
+          {
+            "functionResponse": {
+              "id": "call_PO2s7bBjUjE4XkfERHuEdKPD",
+              "name": "request_ride",
+              "response": {
+                "error": "error tool \"request_ride\" requires confirmation, please approve or reject"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "2b001259-11c4-4f8a-aed6-886b3b2fc3b1",
+      "invocationId": "e-889ff2a3-14ad-43c7-b5e0-3cff29d3505e",
+      "author": "user",
+      "groundingMetadata": null,
+      "usageMetadata": null,
+      "actions": {
+        "stateDelta": {},
+        "artifactDelta": {}
+      },
+      "content": {
+        "role": "user",
+        "parts": [
+          {
+            "functionResponse": {
+              "id": "adk-b221dadd-1daf-4a7e-b867-3ca7f80bb32d",
+              "name": "adk_request_confirmation",
+              "response": {
+                "response": "{\"hint\":\"\",\"confirmed\":true,\"payload\":null}"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "e2f687ec-b3f2-48f0-929e-69f7f7018be3",
+      "invocationId": "e-889ff2a3-14ad-43c7-b5e0-3cff29d3505e",
+      "author": "ride_agent",
+      "groundingMetadata": null,
+      "usageMetadata": null,
+      "actions": {
+        "stateDelta": {},
+        "artifactDelta": {}
+      },
+      "content": {
+        "role": "user",
+        "parts": [
+          {
+            "functionResponse": {
+              "id": "call_PO2s7bBjUjE4XkfERHuEdKPD",
+              "name": "request_ride",
+              "response": {
+                "final_price_display": "estimated fare unavailable",
+                "next_step": "Final price is now estimated fare unavailable (was estimated fare unavailable, surge 1.00x). Tell the user this new total, then call request_ride with accept_surge=true and option_id=\"uber-web-1\".",
+                "preview": false,
+                "selected_ride": {
+                  "currency": "INR",
+                  "estimate_cents": 0,
+                  "option_id": "uber-web-1",
+                  "product": "Uber Go ACPerson",
+                  "surge_multiplier": 1
+                },
+                "status": "fare_updated",
+                "surge_multiplier": 1
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "05465899-bd19-477b-815a-cd8089fede85",
+      "invocationId": "e-889ff2a3-14ad-43c7-b5e0-3cff29d3505e",
+      "author": "ride_agent",
+      "groundingMetadata": null,
+      "usageMetadata": {
+        "candidatesTokenCount": 58,
+        "promptTokenCount": 1611,
+        "totalTokenCount": 1669
+      },
+      "turnComplete": true,
+      "finishReason": "STOP",
+      "actions": {
+        "stateDelta": {},
+        "artifactDelta": {}
+      },
+      "content": {
+        "role": "model",
+        "parts": [
+          {
+            "text": "Cheapest option is Uber Go ACPerson.\n\nFinal price: ₹149.00 for Uber Go ACPerson.\n\nUber returned an updated final price, but it’s currently showing as unavailable. If you want, I can proceed with Uber Go ACPerson and accept the updated fare."
+          }
+        ]
+      }
+    }
+  ],
+  "state": {}
+}
