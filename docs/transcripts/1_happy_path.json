@@ -1,0 +1,452 @@
+{
+  "id": "6bb091bc-0dfd-452e-9e8d-ee419bf296d0",
+  "appName": "ride_agent",
+  "userId": "user",
+  "lastUpdateTime": 1779341275,
+  "events": [
+    {
+      "id": "ab318ac3-52fa-4994-9b67-e94f7423767c",
+      "invocationId": "e-2311c933-55f4-422f-a71a-160d79b9fc6b",
+      "author": "user",
+      "groundingMetadata": null,
+      "usageMetadata": null,
+      "actions": {
+        "stateDelta": {},
+        "artifactDelta": {}
+      },
+      "content": {
+        "role": "user",
+        "parts": [
+          {
+            "text": "hi book me the cheapest ride from kotturpuram to pheonix marketcity velachery"
+          }
+        ]
+      }
+    },
+    {
+      "id": "eae260c5-f387-4cd5-aa07-1ce0b3519c28",
+      "invocationId": "e-2311c933-55f4-422f-a71a-160d79b9fc6b",
+      "author": "ride_agent",
+      "groundingMetadata": null,
+      "usageMetadata": {
+        "candidatesTokenCount": 12,
+        "promptTokenCount": 873,
+        "totalTokenCount": 885
+      },
+      "turnComplete": true,
+      "finishReason": "STOP",
+      "actions": {
+        "stateDelta": {},
+        "artifactDelta": {}
+      },
+      "content": {
+        "role": "model",
+        "parts": [
+          {
+            "functionCall": {
+              "id": "call_c6trkqYAnjUEF7arseVM2VTh",
+              "name": "status",
+              "args": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "a75f4fa8-9b55-4c83-b05b-c38108337827",
+      "invocationId": "e-2311c933-55f4-422f-a71a-160d79b9fc6b",
+      "author": "ride_agent",
+      "groundingMetadata": null,
+      "usageMetadata": null,
+      "actions": {
+        "stateDelta": {},
+        "artifactDelta": {}
+      },
+      "content": {
+        "role": "user",
+        "parts": [
+          {
+            "functionResponse": {
+              "id": "call_c6trkqYAnjUEF7arseVM2VTh",
+              "name": "status",
+              "response": {
+                "action_log_path": "C:\\Users\\aryan\\ai-projects\\agentic-uber\\logs\\runs\\20260521T052521Z.jsonl",
+                "authenticated": true,
+                "login_command": "go run ./cmd/agentic-uber browser-auth",
+                "marketplace": "uber-browser",
+                "message": "Browser session is ready. Playwright reuses saved cookies across runs until sign-in expires.",
+                "run_id": "20260521T052521Z-c64771a1-06f9-47da-a14e-c4f0a136bd54"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "55594a4c-bff0-4923-b414-996bab114a4d",
+      "invocationId": "e-2311c933-55f4-422f-a71a-160d79b9fc6b",
+      "author": "ride_agent",
+      "groundingMetadata": null,
+      "usageMetadata": {
+        "candidatesTokenCount": 37,
+        "promptTokenCount": 1009,
+        "totalTokenCount": 1046
+      },
+      "turnComplete": true,
+      "finishReason": "STOP",
+      "actions": {
+        "stateDelta": {},
+        "artifactDelta": {}
+      },
+      "content": {
+        "role": "model",
+        "parts": [
+          {
+            "functionCall": {
+              "id": "call_REUMyZeQRZ8pu2UVmHHLg13p",
+              "name": "get_ride_options",
+              "args": {
+                "destination": "Phoenix Marketcity, Velachery, Chennai",
+                "pickup": "Kotturpuram, Chennai"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "79461a1c-65b1-4415-9fba-d1df66b5ba34",
+      "invocationId": "e-2311c933-55f4-422f-a71a-160d79b9fc6b",
+      "author": "ride_agent",
+      "groundingMetadata": null,
+      "usageMetadata": null,
+      "actions": {
+        "stateDelta": {},
+        "artifactDelta": {}
+      },
+      "content": {
+        "role": "user",
+        "parts": [
+          {
+            "functionResponse": {
+              "id": "call_REUMyZeQRZ8pu2UVmHHLg13p",
+              "name": "get_ride_options",
+              "response": {
+                "options": [
+                  {
+                    "currency": "INR",
+                    "estimate_cents": 6800,
+                    "option_id": "uber-web-4",
+                    "product": "Bike SaverPerson",
+                    "surge_multiplier": 1
+                  },
+                  {
+                    "currency": "INR",
+                    "estimate_cents": 7400,
+                    "option_id": "uber-web-8",
+                    "product": "Parcel Bike",
+                    "surge_multiplier": 1
+                  },
+                  {
+                    "currency": "INR",
+                    "estimate_cents": 7700,
+                    "option_id": "uber-web-3",
+                    "product": "BikePerson",
+                    "surge_multiplier": 1
+                  },
+                  {
+                    "currency": "INR",
+                    "estimate_cents": 9600,
+                    "option_id": "uber-web-9",
+                    "product": "ScootyPerson",
+                    "surge_multiplier": 1
+                  },
+                  {
+                    "currency": "INR",
+                    "estimate_cents": 12800,
+                    "option_id": "uber-web-1",
+                    "product": "AutoPerson",
+                    "surge_multiplier": 1
+                  },
+                  {
+                    "currency": "INR",
+                    "estimate_cents": 14800,
+                    "option_id": "uber-web-10",
+                    "product": "Parcel Mini",
+                    "surge_multiplier": 1
+                  },
+                  {
+                    "currency": "INR",
+                    "estimate_cents": 18900,
+                    "option_id": "uber-web-2",
+                    "product": "Uber Go ACPerson",
+                    "surge_multiplier": 1
+                  },
+                  {
+                    "currency": "INR",
+                    "estimate_cents": 20600,
+                    "option_id": "uber-web-6",
+                    "product": "Go SedanPerson",
+                    "surge_multiplier": 1
+                  },
+                  {
+                    "currency": "INR",
+                    "estimate_cents": 22600,
+                    "option_id": "uber-web-5",
+                    "product": "Premier ACPerson",
+                    "surge_multiplier": 1
+                  },
+                  {
+                    "currency": "INR",
+                    "estimate_cents": 31900,
+                    "option_id": "uber-web-7",
+                    "product": "UberXL",
+                    "surge_multiplier": 1
+                  }
+                ],
+                "summary": {
+                  "cheapest_option_id": "uber-web-4",
+                  "count": 10,
+                  "fastest_option_id": "uber-web-4",
+                  "has_surge_pricing": false,
+                  "highest_surge_multiplier": 1
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "9154d926-cb77-4b8b-ac21-d67a3dccea76",
+      "invocationId": "e-2311c933-55f4-422f-a71a-160d79b9fc6b",
+      "author": "ride_agent",
+      "groundingMetadata": null,
+      "usageMetadata": {
+        "candidatesTokenCount": 30,
+        "promptTokenCount": 1421,
+        "totalTokenCount": 1451
+      },
+      "turnComplete": true,
+      "finishReason": "STOP",
+      "actions": {
+        "stateDelta": {},
+        "artifactDelta": {}
+      },
+      "content": {
+        "role": "model",
+        "parts": [
+          {
+            "text": "Cheapest option is Bike SaverPerson.\n\nFinal price: ₹68.00 for Bike SaverPerson.\n\nShall I request it now?"
+          }
+        ]
+      }
+    },
+    {
+      "id": "02702db3-41ed-45fc-90ca-4c77210fbde6",
+      "invocationId": "e-b2c57360-0c5e-4d41-95e6-f61e3e13959c",
+      "author": "user",
+      "groundingMetadata": null,
+      "usageMetadata": null,
+      "actions": {
+        "stateDelta": {},
+        "artifactDelta": {}
+      },
+      "content": {
+        "role": "user",
+        "parts": [
+          {
+            "text": "yes"
+          }
+        ]
+      }
+    },
+    {
+      "id": "39603e90-75ff-49d5-8d82-8b2a2e33968c",
+      "invocationId": "e-b2c57360-0c5e-4d41-95e6-f61e3e13959c",
+      "author": "ride_agent",
+      "groundingMetadata": null,
+      "usageMetadata": {
+        "candidatesTokenCount": 22,
+        "promptTokenCount": 1459,
+        "totalTokenCount": 1481
+      },
+      "turnComplete": true,
+      "finishReason": "STOP",
+      "actions": {
+        "stateDelta": {},
+        "artifactDelta": {}
+      },
+      "content": {
+        "role": "model",
+        "parts": [
+          {
+            "functionCall": {
+              "id": "call_orj8vR0S6F6tPZ2QGgIH9tNy",
+              "name": "request_ride",
+              "args": {
+                "option_id": "uber-web-4"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "149837cd-db30-41a4-90d3-72084bc0e7cf",
+      "invocationId": "e-b2c57360-0c5e-4d41-95e6-f61e3e13959c",
+      "author": "ride_agent",
+      "longRunningToolIds": [
+        "adk-70726fc5-ac58-4da6-bd45-a5c1c376cc2c"
+      ],
+      "groundingMetadata": null,
+      "usageMetadata": null,
+      "actions": {
+        "stateDelta": {},
+        "artifactDelta": {}
+      },
+      "content": {
+        "role": "model",
+        "parts": [
+          {
+            "functionCall": {
+              "id": "adk-70726fc5-ac58-4da6-bd45-a5c1c376cc2c",
+              "name": "adk_request_confirmation",
+              "args": {
+                "originalFunctionCall": {
+                  "id": "call_orj8vR0S6F6tPZ2QGgIH9tNy",
+                  "args": {
+                    "option_id": "uber-web-4"
+                  },
+                  "name": "request_ride"
+                },
+                "toolConfirmation": {
+                  "hint": "Please approve or reject the tool call request_ride() by responding with a FunctionResponse with an expected ToolConfirmation payload.",
+                  "confirmed": false,
+                  "payload": null
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "4ce8d566-2637-4a90-a513-81c302a35834",
+      "invocationId": "e-b2c57360-0c5e-4d41-95e6-f61e3e13959c",
+      "author": "ride_agent",
+      "groundingMetadata": null,
+      "usageMetadata": null,
+      "actions": {
+        "stateDelta": {},
+        "artifactDelta": {},
+        "skipSummarization": true
+      },
+      "content": {
+        "role": "user",
+        "parts": [
+          {
+            "functionResponse": {
+              "id": "call_orj8vR0S6F6tPZ2QGgIH9tNy",
+              "name": "request_ride",
+              "response": {
+                "error": "error tool \"request_ride\" requires confirmation, please approve or reject"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "5732826a-a0e1-4639-b4b1-fb4ed7407a03",
+      "invocationId": "e-353ba6bd-6dc5-4826-8c3a-d7942a42daa5",
+      "author": "user",
+      "groundingMetadata": null,
+      "usageMetadata": null,
+      "actions": {
+        "stateDelta": {},
+        "artifactDelta": {}
+      },
+      "content": {
+        "role": "user",
+        "parts": [
+          {
+            "functionResponse": {
+              "id": "adk-70726fc5-ac58-4da6-bd45-a5c1c376cc2c",
+              "name": "adk_request_confirmation",
+              "response": {
+                "response": "{\"hint\":\"\",\"confirmed\":true,\"payload\":null}"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "2f59c128-f418-419b-837b-0b81dd55c4a0",
+      "invocationId": "e-353ba6bd-6dc5-4826-8c3a-d7942a42daa5",
+      "author": "ride_agent",
+      "groundingMetadata": null,
+      "usageMetadata": null,
+      "actions": {
+        "stateDelta": {},
+        "artifactDelta": {}
+      },
+      "content": {
+        "role": "user",
+        "parts": [
+          {
+            "functionResponse": {
+              "id": "call_orj8vR0S6F6tPZ2QGgIH9tNy",
+              "name": "request_ride",
+              "response": {
+                "action_log_path": "C:\\Users\\aryan\\ai-projects\\agentic-uber\\logs\\runs\\20260521T052521Z.jsonl",
+                "destination": "Phoenix Marketcity, Velachery, Chennai",
+                "final_price_cents": 6800,
+                "final_price_display": "₹68.00",
+                "pickup": "Kotturpuram, Chennai",
+                "preview": false,
+                "provider": "uber-browser",
+                "request_id": "uber-web-1779341274252",
+                "selected_ride": {
+                  "currency": "INR",
+                  "estimate_cents": 6800,
+                  "option_id": "uber-web-4",
+                  "product": "Bike SaverPerson",
+                  "surge_multiplier": 1
+                },
+                "status": "booked"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "c8713f9b-53b3-4559-97fb-3c7f531450c8",
+      "invocationId": "e-353ba6bd-6dc5-4826-8c3a-d7942a42daa5",
+      "author": "ride_agent",
+      "groundingMetadata": null,
+      "usageMetadata": {
+        "candidatesTokenCount": 17,
+        "promptTokenCount": 1629,
+        "totalTokenCount": 1646
+      },
+      "turnComplete": true,
+      "finishReason": "STOP",
+      "actions": {
+        "stateDelta": {},
+        "artifactDelta": {}
+      },
+      "content": {
+        "role": "model",
+        "parts": [
+          {
+            "text": "Your ride is booked: Bike SaverPerson for ₹68.00."
+          }
+        ]
+      }
+    }
+  ],
+  "state": {}
+}

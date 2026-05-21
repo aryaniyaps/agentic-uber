@@ -1,0 +1,351 @@
+{
+  "id": "1a6800ca-5983-4c88-bb8f-7c9a4c6100bf",
+  "appName": "ride_agent",
+  "userId": "user",
+  "lastUpdateTime": 1779342244,
+  "events": [
+    {
+      "id": "7efa0e66-5ec5-473b-9069-d86e40a20862",
+      "invocationId": "e-8c4c5b1d-3d56-41cc-99fc-a4f237d7cd09",
+      "author": "user",
+      "groundingMetadata": null,
+      "usageMetadata": null,
+      "actions": {
+        "stateDelta": {},
+        "artifactDelta": {}
+      },
+      "content": {
+        "role": "user",
+        "parts": [
+          {
+            "text": "book me a ride from 17B Evergreen Crescent, Sundale Heights, Westbridge, NW7 4XP to Apartment 5C, 209 Willowridge Lane, Oakford Park, Rivercliff, 48211"
+          }
+        ]
+      }
+    },
+    {
+      "id": "df1785a3-cd6c-40a4-935a-7b18fac000d8",
+      "invocationId": "e-8c4c5b1d-3d56-41cc-99fc-a4f237d7cd09",
+      "author": "ride_agent",
+      "groundingMetadata": null,
+      "usageMetadata": {
+        "candidatesTokenCount": 12,
+        "promptTokenCount": 1021,
+        "totalTokenCount": 1033
+      },
+      "turnComplete": true,
+      "finishReason": "STOP",
+      "actions": {
+        "stateDelta": {},
+        "artifactDelta": {}
+      },
+      "content": {
+        "role": "model",
+        "parts": [
+          {
+            "functionCall": {
+              "id": "call_SiMrPt3MQfip48VO2GdfWHl0",
+              "name": "status",
+              "args": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "1444592b-86fe-46ae-9210-df9df8bb03e2",
+      "invocationId": "e-8c4c5b1d-3d56-41cc-99fc-a4f237d7cd09",
+      "author": "ride_agent",
+      "groundingMetadata": null,
+      "usageMetadata": null,
+      "actions": {
+        "stateDelta": {},
+        "artifactDelta": {}
+      },
+      "content": {
+        "role": "user",
+        "parts": [
+          {
+            "functionResponse": {
+              "id": "call_SiMrPt3MQfip48VO2GdfWHl0",
+              "name": "status",
+              "response": {
+                "action_log_path": "C:\\Users\\aryan\\ai-projects\\agentic-uber\\logs\\runs\\20260521T054301Z.jsonl",
+                "authenticated": true,
+                "login_command": "go run ./cmd/agentic-uber browser-auth",
+                "marketplace": "uber-browser",
+                "message": "Browser session is ready. Playwright reuses saved cookies across runs until sign-in expires.",
+                "run_id": "20260521T054301Z-19ce7a03-4d37-414c-bc58-8eaa84083910"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "eee504e8-364e-4caf-84db-6250ad753937",
+      "invocationId": "e-8c4c5b1d-3d56-41cc-99fc-a4f237d7cd09",
+      "author": "ride_agent",
+      "groundingMetadata": null,
+      "usageMetadata": {
+        "candidatesTokenCount": 13,
+        "promptTokenCount": 1157,
+        "totalTokenCount": 1170
+      },
+      "turnComplete": true,
+      "finishReason": "STOP",
+      "actions": {
+        "stateDelta": {},
+        "artifactDelta": {}
+      },
+      "content": {
+        "role": "model",
+        "parts": [
+          {
+            "functionCall": {
+              "id": "call_gCXpVJpaj1FgqQQRbXfsFv1a",
+              "name": "set_route",
+              "args": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "efd69c0e-c58a-431b-8787-169afde259e7",
+      "invocationId": "e-8c4c5b1d-3d56-41cc-99fc-a4f237d7cd09",
+      "author": "ride_agent",
+      "groundingMetadata": null,
+      "usageMetadata": null,
+      "actions": {
+        "stateDelta": {},
+        "artifactDelta": {}
+      },
+      "content": {
+        "role": "user",
+        "parts": [
+          {
+            "functionResponse": {
+              "id": "call_gCXpVJpaj1FgqQQRbXfsFv1a",
+              "name": "set_route",
+              "response": {
+                "destination": "Apartment 5C, 209 Willowridge Lane, Oakford Park, Rivercliff, 48211",
+                "pickup": "17B Evergreen Crescent, Sundale Heights, Westbridge, NW7 4XP"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "e4887065-726b-4655-9468-2ba78488825f",
+      "invocationId": "e-8c4c5b1d-3d56-41cc-99fc-a4f237d7cd09",
+      "author": "ride_agent",
+      "groundingMetadata": null,
+      "usageMetadata": {
+        "candidatesTokenCount": 15,
+        "promptTokenCount": 1227,
+        "totalTokenCount": 1242
+      },
+      "turnComplete": true,
+      "finishReason": "STOP",
+      "actions": {
+        "stateDelta": {},
+        "artifactDelta": {}
+      },
+      "content": {
+        "role": "model",
+        "parts": [
+          {
+            "functionCall": {
+              "id": "call_gYrTtiV7ul5CQoZjOFc3mlKW",
+              "name": "get_ride_options",
+              "args": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "9fdd3435-52b9-4482-839e-e81a2639eead",
+      "invocationId": "e-8c4c5b1d-3d56-41cc-99fc-a4f237d7cd09",
+      "author": "ride_agent",
+      "groundingMetadata": null,
+      "usageMetadata": null,
+      "actions": {
+        "stateDelta": {},
+        "artifactDelta": {}
+      },
+      "content": {
+        "role": "user",
+        "parts": [
+          {
+            "functionResponse": {
+              "id": "call_gYrTtiV7ul5CQoZjOFc3mlKW",
+              "name": "get_ride_options",
+              "response": {
+                "error": "pickup is not validated; call set_pickup with the user's pickup address before get_ride_options"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "74f0c0ae-1e9d-4a48-8c36-21741b3f9ad8",
+      "invocationId": "e-8c4c5b1d-3d56-41cc-99fc-a4f237d7cd09",
+      "author": "ride_agent",
+      "groundingMetadata": null,
+      "usageMetadata": {
+        "candidatesTokenCount": 85,
+        "promptTokenCount": 1278,
+        "totalTokenCount": 1363
+      },
+      "turnComplete": true,
+      "finishReason": "STOP",
+      "actions": {
+        "stateDelta": {},
+        "artifactDelta": {}
+      },
+      "content": {
+        "role": "model",
+        "parts": [
+          {
+            "functionCall": {
+              "id": "call_JWio48p2MpV7Qw5qEp5Pyzc0",
+              "name": "set_pickup",
+              "args": {
+                "pickup": "17B Evergreen Crescent, Sundale Heights, Westbridge, NW7 4XP"
+              }
+            }
+          },
+          {
+            "functionCall": {
+              "id": "call_CLge8ftMoxezjjDT844Saamt",
+              "name": "set_destination",
+              "args": {
+                "destination": "Apartment 5C, 209 Willowridge Lane, Oakford Park, Rivercliff, 48211"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "99f359ca-58f8-4f56-8fb2-fa9ee6712f03",
+      "invocationId": "e-8c4c5b1d-3d56-41cc-99fc-a4f237d7cd09",
+      "author": "ride_agent",
+      "groundingMetadata": null,
+      "usageMetadata": null,
+      "actions": {
+        "stateDelta": {},
+        "artifactDelta": {}
+      },
+      "content": {
+        "role": "user",
+        "parts": [
+          {
+            "functionResponse": {
+              "id": "call_JWio48p2MpV7Qw5qEp5Pyzc0",
+              "name": "set_pickup",
+              "response": {
+                "address": "17B Evergreen Crescent, Sundale Heights, Westbridge, NW7 4XP",
+                "pickup": "17B Evergreen Crescent, Sundale Heights, Westbridge, NW7 4XP"
+              }
+            }
+          },
+          {
+            "functionResponse": {
+              "id": "call_CLge8ftMoxezjjDT844Saamt",
+              "name": "set_destination",
+              "response": {
+                "address": "Apartment 5C, 209 Willowridge Lane, Oakford Park, Rivercliff, 48211",
+                "destination": "Apartment 5C, 209 Willowridge Lane, Oakford Park, Rivercliff, 48211"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "69e0953b-a7cb-461e-a897-a23a8895a7ca",
+      "invocationId": "e-8c4c5b1d-3d56-41cc-99fc-a4f237d7cd09",
+      "author": "ride_agent",
+      "groundingMetadata": null,
+      "usageMetadata": {
+        "candidatesTokenCount": 15,
+        "promptTokenCount": 1476,
+        "totalTokenCount": 1491
+      },
+      "turnComplete": true,
+      "finishReason": "STOP",
+      "actions": {
+        "stateDelta": {},
+        "artifactDelta": {}
+      },
+      "content": {
+        "role": "model",
+        "parts": [
+          {
+            "functionCall": {
+              "id": "call_fzuZ8JYvp6N3VI8WgRl65gf2",
+              "name": "get_ride_options",
+              "args": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "4f078964-70b5-4cd3-ae3a-ac8a03b00b37",
+      "invocationId": "e-8c4c5b1d-3d56-41cc-99fc-a4f237d7cd09",
+      "author": "ride_agent",
+      "groundingMetadata": null,
+      "usageMetadata": null,
+      "actions": {
+        "stateDelta": {},
+        "artifactDelta": {}
+      },
+      "content": {
+        "role": "user",
+        "parts": [
+          {
+            "functionResponse": {
+              "id": "call_fzuZ8JYvp6N3VI8WgRl65gf2",
+              "name": "get_ride_options",
+              "response": {
+                "error": "pickup is not validated; call set_pickup with the user's pickup address before get_ride_options"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "fc5fad50-0afc-4562-8268-1438a79603b2",
+      "invocationId": "e-8c4c5b1d-3d56-41cc-99fc-a4f237d7cd09",
+      "author": "ride_agent",
+      "groundingMetadata": null,
+      "usageMetadata": {
+        "candidatesTokenCount": 34,
+        "promptTokenCount": 1527,
+        "totalTokenCount": 1561
+      },
+      "turnComplete": true,
+      "finishReason": "STOP",
+      "actions": {
+        "stateDelta": {},
+        "artifactDelta": {}
+      },
+      "content": {
+        "role": "model",
+        "parts": [
+          {
+            "text": "I couldn’t validate the pickup on Uber with that address. Please send a clearer pickup address, ideally with city/state and any nearby landmark or business name."
+          }
+        ]
+      }
+    }
+  ],
+  "state": {}
+}
