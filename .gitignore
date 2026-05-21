@@ -17,6 +17,15 @@ vendor/
 
 # Local debug artifacts
 .cursor/debug-*.log
+.cursor/plans/
+
+# Action logs (sample runs for reviewers are force-added)
+logs/runs/*
+!logs/runs/.gitkeep
+!logs/runs/README.md
+!logs/runs/20260521T052521Z.jsonl
+!logs/runs/20260521T054301Z.jsonl
+
 .git.broken-backup/
 mcp/uber-server/inspect-*.png
 mcp/uber-server/probe-*.png

@@ -373,15 +373,19 @@ func (a *UberBrowserAdapter) AuthStatus(ctx context.Context) (AuthStatus, error)
 		Message:       "Run the login tool to sign in with the native Playwright browser (session is saved automatically).",
 	}
 
-	if playwrightSessionLoggedIn() {
-		return a.authenticatedStatus(), nil
-	}
-
 	if rt, ok := a.runtime.(*uberPlaywrightRuntime); ok {
-		if payload, pollErr := rt.client.callToolMap(ctx, "status", map[string]any{}); pollErr == nil && isAuthenticated(payload) {
-			a.syncPlaywrightSessionRecord()
-			return a.authenticatedStatus(), nil
+		if payload, pollErr := rt.client.callToolMap(ctx, "status", map[string]any{}); pollErr == nil {
+			if isAuthenticated(payload) {
+				a.syncPlaywrightSessionRecord()
+				return a.authenticatedStatus(), nil
+			}
+			if playwrightSessionLoggedIn() {
+				invalidatePlaywrightSession()
+				_ = a.clearEncryptedSession()
+			}
 		}
+	} else if playwrightSessionLoggedIn() {
+		return a.authenticatedStatus(), nil
 	}
 
 	session, err := a.sessionStore.Load()

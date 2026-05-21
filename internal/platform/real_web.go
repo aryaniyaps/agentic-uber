@@ -10,7 +10,7 @@ var ErrRequiresUberBrowser = fmt.Errorf("MARKETPLACE must be uber-browser with U
 
 // AssertRealUberWebMarketplace validates env for authenticated web scraping.
 func AssertRealUberWebMarketplace() error {
-	mp := strings.ToLower(strings.TrimSpace(envOr("MARKETPLACE", "uber")))
+	mp := strings.ToLower(strings.TrimSpace(envOr("MARKETPLACE", "uber-browser")))
 	if mp != "uber-browser" {
 		return fmt.Errorf("%w: got MARKETPLACE=%q", ErrRequiresUberBrowser, mp)
 	}

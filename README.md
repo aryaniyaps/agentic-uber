@@ -6,33 +6,39 @@
   <img src="banner.png" alt="Project Banner" width="300">
 </p>
 
+**Reviewers:** start with **[SUBMISSION.md](SUBMISSION.md)** (3‑minute path, transcript ↔ log map, what to skip).
+
 ## What you’re reviewing
 
-| Requirement | Where it lives |
-|-------------|----------------|
-| **Platform adapter** (swappable backend) | [`internal/adapters/adapter.go`](internal/adapters/adapter.go) — `MarketplaceAdapter`; wired via `MARKETPLACE` in [`internal/platform/registry.go`](internal/platform/registry.go). See [**1-page swap writeup**](MARKETPLACE_SWAP.md) (Lyft / Zocdoc). |
-| **Agent tools** on top of the adapter | [`internal/agent/toolset.go`](internal/agent/toolset.go) — `status`, `set_pickup`, `get_ride_options`, `request_ride`, `cancel_ride`, etc. |
-| **Confirmation gates** (no book without user yes) | ADK `toolconfirmation` on `request_ride` / `cancel_ride`; web UI text replies normalized in [`internal/sessionwrap/confirm_normalize.go`](internal/sessionwrap/confirm_normalize.go). |
-| **Action log** (requested → verified → executed / failed / denied) | Append-only JSONL per process start; see [Action log](#action-log) below. |
+
+| Requirement                                                        | Where it lives                                                                                                                                                                                                                                          |
+| ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Platform adapter** (swappable backend)                           | `[internal/adapters/adapter.go](internal/adapters/adapter.go)` — `MarketplaceAdapter`; wired via `MARKETPLACE` in `[internal/platform/registry.go](internal/platform/registry.go)`. See **[1-page swap writeup](MARKETPLACE_SWAP.md)** (Lyft / Zocdoc). |
+| **Agent tools** on top of the adapter                              | `[internal/agent/toolset.go](internal/agent/toolset.go)` — `status`, `set_pickup`, `get_ride_options`, `request_ride`, `cancel_ride`, etc.                                                                                                              |
+| **Confirmation gates** (no book without user yes)                  | ADK `toolconfirmation` on `request_ride` / `cancel_ride`; web UI text replies normalized in `[internal/sessionwrap/confirm_normalize.go](internal/sessionwrap/confirm_normalize.go)`.                                                                   |
+| **Action log** (requested → verified → executed / failed / denied) | Append-only JSONL per process start; see [Action log](#action-log) below.                                                                                                                                                                               |
+
 
 ## Deliverables & where to find them
 
-| Artifact | Location |
-|----------|----------|
-| **This repo** | Source + setup |
-| **1-page marketplace swap writeup** | [`MARKETPLACE_SWAP.md`](MARKETPLACE_SWAP.md) — what changes for Lyft vs Zocdoc, what breaks first in prod |
-| **Session transcripts** (demo chats) | [`docs/transcripts/`](docs/transcripts/) — export console/web conversations here |
-| **Run action logs** (tool audit trail) | [`logs/runs/*.jsonl`](logs/runs/) — one file per `console` / `web` start (override with `ACTION_LOG_DIR`) |
-| **Windows setup notes** | [`docs/windows-native.md`](docs/windows-native.md) |
+
+| Artifact                               | Location                                                                                                             |
+| -------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| **This repo**                          | Source + setup                                                                                                       |
+| **1-page marketplace swap writeup**    | `[MARKETPLACE_SWAP.md](MARKETPLACE_SWAP.md)` — what changes for Lyft vs Zocdoc, what breaks first in prod            |
+| **Session transcripts** (demo chats)   | `[docs/transcripts/](docs/transcripts/)` — export console/web conversations here                                     |
+| **Run action logs** (tool audit trail) | Sample lines in `[logs/runs/](logs/runs/)` (`20260521T052521Z.jsonl`, `20260521T054301Z.jsonl`); new runs gitignored |
+| **Windows setup notes**                | `[docs/windows-native.md](docs/windows-native.md)`                                                                   |
+
 
 On startup the CLI prints the active log path, e.g. `action log: .../logs/runs/20260520T225737Z.jsonl (run_id=...)`. Use the `get_action_log` tool or `status` (`action_log_path`) during a session.
 
 ## Tech stack
 
-- **Go 1.25** + [**Google ADK for Go**](https://adk.dev) — `LlmAgent`, ADK **console** / **web** launchers (`full.NewLauncher()`), in-memory sessions
-- **LLM** — pluggable via [`internal/model`](internal/model/factory.go): OpenCode (default), OpenAI, or Gemini (`LLM_PROVIDER` in `.env`)
+- **Go 1.25** + **[Google ADK for Go](https://adk.dev)** — `LlmAgent`, ADK **console** / **web** launchers (`full.NewLauncher()`), in-memory sessions
+- **LLM** — pluggable via `[internal/model](internal/model/factory.go)`: OpenCode (default), OpenAI, or Gemini (`LLM_PROVIDER` in `.env`)
 - **Geocoding** — Google Geocoding API (pickup/destination normalization, not needed for browser based flow)
-- **Playwright MCP** — local MCP server ([`mcp/uber-server`](mcp/uber-server/)) exposing browser tools (`login`, `get_ride_options`, `request_ride`, …); Go loads it via ADK `mcptoolset` when `MARKETPLACE=uber-browser`
+- **Playwright MCP** — local MCP server (`[mcp/uber-server](mcp/uber-server/)`) exposing browser tools (`login`, `get_ride_options`, `request_ride`, …). When `MARKETPLACE=uber-browser`, the **Go adapter** spawns it as a subprocess (`PLAYWRIGHT_MCP_COMMAND` + `PLAYWRIGHT_MCP_ARGS`) and calls tools via the MCP Go SDK — the ADK agent exposes **Go function tools** (`status`, `get_ride_options`, …), not ADK `mcptoolset`. `**.cursor/mcp.json` is Cursor-IDE-only** and is not used at runtime (see `[.cursor/README.md](.cursor/README.md)`).
 - **CloakBrowser** — Patchright’s bundled Chromium (not stock Chrome) for m.uber.com automation; installed with `npx patchright install chromium`
 - **Uber integration (default)** — `uber-browser` adapter orchestrates MCP + **m.uber.com** for real fares and booking
 - **Optional paths** — Uber Riders OAuth REST adapter (`MARKETPLACE=uber`), deeplink-only demo (`MARKETPLACE=deeplink`)
@@ -49,7 +55,7 @@ Tradeoffs we accepted:
 - **Interactive login** — agent `login` tool opens CloakBrowser when needed; no passwords through tool calls. Optional CLI: `browser-auth`.
 - **Heavier setup** — Node build + CloakBrowser install (scripted on Windows).
 
-The **adapter interface** is still the swap point: a future `lyft` adapter could use Lyft’s API or another browser stack; see [`MARKETPLACE_SWAP.md`](MARKETPLACE_SWAP.md).
+The **adapter interface** is still the swap point: a future `lyft` adapter could use Lyft’s API or another browser stack; see `[MARKETPLACE_SWAP.md](MARKETPLACE_SWAP.md)`.
 
 `MARKETPLACE=uber` (Riders API) and `MARKETPLACE=deeplink` (no auth, deep links only) remain in the tree for comparison and reviewer fallback.
 
@@ -66,7 +72,7 @@ The **adapter interface** is still the swap point: a future `lyft` adapter could
 ### 1. Clone and configure
 
 ```bash
-git clone <your-repo-url>
+git clone https://github.com/aryaniyaps/agentic-uber
 cd agentic-uber
 cp .env.example .env
 ```
@@ -97,11 +103,11 @@ cd mcp/uber-server && npm ci && npx patchright install chromium && npm run build
 powershell -ExecutionPolicy Bypass -File scripts\windows-setup.ps1
 ```
 
-Details: [`docs/windows-native.md`](docs/windows-native.md).
+Details: `[docs/windows-native.md](docs/windows-native.md)`.
 
 ### 3. Run the agent
 
-No separate auth step for `uber-browser` — start the agent and use the **`login`** tool (or ask in chat) when `status` reports unauthenticated. CloakBrowser opens for sign-in; cookies are reused on later runs.
+No separate auth step for `uber-browser` — start the agent and use the `**login**` tool (or ask in chat) when `status` reports unauthenticated. CloakBrowser opens for sign-in; cookies are reused on later runs.
 
 Optional health check:
 
@@ -161,11 +167,13 @@ Example line shape:
 
 ## LLM providers
 
-| Provider | Env |
-|----------|-----|
+
+| Provider             | Env                                                         |
+| -------------------- | ----------------------------------------------------------- |
 | `opencode` (default) | `OPENCODE_GO_API_KEY`, `LLM_MODEL` (e.g. `deepseek-v4-pro`) |
-| `openai` | `OPENAI_API_KEY` |
-| `gemini` | `GOOGLE_API_KEY` |
+| `openai`             | `OPENAI_API_KEY`                                            |
+| `gemini`             | `GOOGLE_API_KEY`                                            |
+
 
 ```bash
 LLM_PROVIDER=openai OPENAI_API_KEY=... go run ./cmd/agentic-uber console
@@ -173,19 +181,21 @@ LLM_PROVIDER=openai OPENAI_API_KEY=... go run ./cmd/agentic-uber console
 
 ## CLI reference
 
-| Command | Purpose |
-|---------|---------|
-| `console` | ADK terminal UI |
-| `web -port 8080 webui api` | ADK web UI + API |
-| `browser-auth` | Optional: headful Uber login outside the agent (same session as `login` tool) |
-| `doctor` | Env / auth / MCP health check |
-| `auth` | Riders OAuth (`MARKETPLACE=uber` only) |
+
+| Command                    | Purpose                                                                       |
+| -------------------------- | ----------------------------------------------------------------------------- |
+| `console`                  | ADK terminal UI                                                               |
+| `web -port 8080 webui api` | ADK web UI + API                                                              |
+| `browser-auth`             | Optional: headful Uber login outside the agent (same session as `login` tool) |
+| `doctor`                   | Env / auth / MCP health check                                                 |
+| `auth`                     | Riders OAuth (`MARKETPLACE=uber` only)                                        |
+
 
 **Safety:** the `login` tool does not accept credentials. Never pass passwords through tool calls. For `MARKETPLACE=uber`, use the `auth` subcommand instead of `login`.
 
 ## Browser adapter env (summary)
 
-Defaults in [`.env.example`](.env.example):
+Defaults in `[.env.example](.env.example)`:
 
 - `UBER_BROWSER_RUNTIME=playwright-mcp`
 - `PLAYWRIGHT_MCP_ARGS=./mcp/uber-server/dist/index.js`
@@ -226,3 +236,4 @@ env -i HOME="$HOME" PATH="$PATH" GOPATH="$GOPATH" GOROOT="$(go env GOROOT)" GOTO
 
 - [MARKETPLACE_SWAP.md](MARKETPLACE_SWAP.md) — plugging in Lyft or Zocdoc
 - [AGENTS.md](AGENTS.md) — contributor / Cursor notes
+

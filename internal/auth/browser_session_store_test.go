@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -45,12 +46,14 @@ func TestBrowserSessionStore_SaveLoadRoundTrip(t *testing.T) {
 		t.Fatalf("LocalStorage[token] = %q, want %q", got, "secret")
 	}
 
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatalf("Stat() error = %v", err)
-	}
-	if got := info.Mode().Perm(); got != 0o600 {
-		t.Fatalf("file mode = %#o, want %#o", got, 0o600)
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatalf("Stat() error = %v", err)
+		}
+		if got := info.Mode().Perm(); got != 0o600 {
+			t.Fatalf("file mode = %#o, want %#o", got, 0o600)
+		}
 	}
 }
 

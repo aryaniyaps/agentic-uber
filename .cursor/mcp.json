@@ -22,7 +22,7 @@
         "UBER_BROWSER_RUNTIME": "playwright-mcp",
         "PLAYWRIGHT_MCP_COMMAND": "node",
         "PLAYWRIGHT_MCP_ARGS": "./mcp/uber-server/dist/index.js",
-        "PLAYWRIGHT_MCP_EXECUTABLE_PATH": "/usr/bin/chromium"
+        "PLAYWRIGHT_MCP_EXECUTABLE_PATH": ""
       }
     }
   }

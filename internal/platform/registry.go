@@ -14,7 +14,7 @@ import (
 
 // NewMarketplaceAdapterFromEnv builds the configured marketplace adapter.
 func NewMarketplaceAdapterFromEnv() (adapters.MarketplaceAdapter, error) {
-	switch strings.ToLower(strings.TrimSpace(envOr("MARKETPLACE", "uber"))) {
+	switch strings.ToLower(strings.TrimSpace(envOr("MARKETPLACE", "uber-browser"))) {
 	case "uber", "":
 		resolver, err := newResolverFromEnv()
 		if err != nil {

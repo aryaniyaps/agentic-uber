@@ -31,7 +31,7 @@ Ordered by how fast a real user hits it:
 1. **LLM instructions + tool docs** — still says Uber everywhere. Agent will run `login` for uber when marketplace is lyft. Doesn't crash; just wrong UX and failed auth loops. This is the first thing I'd fix after the adapter compiles.
 2. **Auth** — `UBER_TOKEN_FILE`, oauth client ids, cookie paths under `~/.striderlabs/uber/`. Lyft needs its own token store and oauth app approval. Zocdoc might be session cookies + MFA. First *hard* failure is usually 401 on first API call or browser login timeout.
 3. **Browser automation** (if you use that path) — selectors on m.uber.com. One UI A/B test and `get_ride_options` returns empty or stale prices. We already saw this with fare scraping; new marketplace = new brittle DOM. This breaks silently (empty options) more often than with a loud stack trace.
-4. `**AssertRealUberWebMarketplace()*`* — `get_ride_options` / `request_ride` explicitly guard on uber-browser. New marketplace won't pass unless you rename/generalize that check.
+4. **`AssertRealUberWebMarketplace()`** — `get_ride_options` / `request_ride` explicitly guard on uber-browser. New marketplace won't pass unless you rename/generalize that check.
 5. **Product IDs and booking** — option ids like `uber-web-4`, ride types "UberX". `request_ride` matching in toolset assumes that naming. Wrong id → book fails after user already confirmed price.
 6. **Confirmation / surge flow** — tuned for uber fare_updated + accept_surge. Other marketplaces might change price at checkout differently; our action log phases might not match.
 7. **Deeplink fallback** — `deeplink` adapter builds uber URLs. Fine as uber-only escape hatch, useless for lyft/zocdoc unless you add theirs.

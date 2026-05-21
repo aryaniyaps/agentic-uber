@@ -106,14 +106,6 @@ func (r *uberPlaywrightRuntime) Bootstrap(ctx context.Context, existing *auth.Br
 	ticker := time.NewTicker(poll)
 	defer ticker.Stop()
 
-	readyResult := func() (browserRuntimeResult, error) {
-		metadata["auth_stage"] = "ready"
-		return browserRuntimeResult{
-			Artifacts: readyPlaywrightArtifacts(metadata),
-			ExpiresAt: playwrightSessionExpiresAt(),
-		}, nil
-	}
-
 	drainLogin := func() {
 		go func() {
 			select {
@@ -125,18 +117,23 @@ func (r *uberPlaywrightRuntime) Bootstrap(ctx context.Context, existing *auth.Br
 
 	for {
 		if playwrightSessionLoggedIn() {
-			drainLogin()
-			return readyResult()
+			if ready, res, resErr := r.bootstrapIfAuthenticated(ctx, metadata); ready {
+				drainLogin()
+				return res, resErr
+			}
 		}
 
 		select {
 		case <-ctx.Done():
 			return browserRuntimeResult{}, ctx.Err()
 		case err := <-errCh:
-			if playwrightSessionLoggedIn() {
-				return readyResult()
+			if ready, res, resErr := r.bootstrapIfAuthenticated(ctx, metadata); ready {
+				return res, resErr
 			}
 			if err != nil {
+				if isBrowserClosedError(err) && r.maxRetries > 0 {
+					return r.retryBootstrapLogin(ctx, metadata, existing)
+				}
 				return browserRuntimeResult{}, fmt.Errorf("uber-browser: playwright login bootstrap failed: %w", err)
 			}
 			if ready, res, resErr := r.bootstrapIfAuthenticated(ctx, metadata); ready {
@@ -144,6 +141,10 @@ func (r *uberPlaywrightRuntime) Bootstrap(ctx context.Context, existing *auth.Br
 			}
 			return browserRuntimeResult{}, errors.New("uber-browser: login finished but session is not authenticated")
 		case <-ticker.C:
+			if ready, res, resErr := r.bootstrapIfAuthenticated(ctx, metadata); ready {
+				drainLogin()
+				return res, resErr
+			}
 			if time.Now().After(deadline) {
 				return browserRuntimeResult{}, fmt.Errorf(
 					"uber-browser: login not completed before timeout (%s)",
@@ -152,6 +153,32 @@ func (r *uberPlaywrightRuntime) Bootstrap(ctx context.Context, existing *auth.Br
 			}
 		}
 	}
+}
+
+func (r *uberPlaywrightRuntime) retryBootstrapLogin(ctx context.Context, metadata map[string]any, existing *auth.BrowserSessionArtifacts) (browserRuntimeResult, error) {
+	invalidatePlaywrightSession()
+	metadata["auth_stage"] = "pending_manual_login"
+	_, err := r.client.callToolMapWithTimeout(ctx, "login", map[string]any{
+		"headless":     false,
+		"wait_seconds": r.loginWaitSec,
+	}, r.client.loginTimeout)
+	if err != nil {
+		return browserRuntimeResult{}, fmt.Errorf("uber-browser: playwright login retry failed: %w", err)
+	}
+	if ready, res, resErr := r.bootstrapIfAuthenticated(ctx, metadata); ready {
+		return res, resErr
+	}
+	return browserRuntimeResult{}, errors.New("uber-browser: login retry finished but session is not authenticated")
+}
+
+func isBrowserClosedError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "has been closed") ||
+		strings.Contains(msg, "target page") ||
+		strings.Contains(msg, "browser has been closed")
 }
 
 func (r *uberPlaywrightRuntime) closePlaywrightBrowser(ctx context.Context) {
@@ -423,8 +450,10 @@ func (c *playwrightMCPClient) callToolMapWithTimeout(ctx context.Context, name s
 	defer cancel()
 	res, err := session.CallTool(callCtx, &mcp.CallToolParams{Name: name, Arguments: args})
 	if err != nil {
-		if strings.Contains(strings.ToLower(err.Error()), "context canceled") && name == "login" && playwrightSessionLoggedIn() {
-			return map[string]any{"authenticated": true}, nil
+		if strings.Contains(strings.ToLower(err.Error()), "context canceled") && name == "login" {
+			if payload, statusErr := c.callToolMap(ctx, "status", map[string]any{}); statusErr == nil && isAuthenticated(payload) {
+				return map[string]any{"authenticated": true}, nil
+			}
 		}
 		return nil, fmt.Errorf("uber-browser: playwright mcp tool %q failed: %w", name, err)
 	}

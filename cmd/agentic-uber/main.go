@@ -165,7 +165,7 @@ func runAuth(ctx context.Context) error {
 
 func runDoctor(ctx context.Context) error {
 	path := envOr("UBER_TOKEN_FILE", "data/uber_tokens.json")
-	marketplace := strings.ToLower(strings.TrimSpace(envOr("MARKETPLACE", "uber")))
+	marketplace := strings.ToLower(strings.TrimSpace(envOr("MARKETPLACE", "uber-browser")))
 	report := map[string]any{
 		"llm_provider":          envOr("LLM_PROVIDER", "opencode"),
 		"marketplace":           marketplace,
@@ -207,6 +207,13 @@ func runDoctor(ctx context.Context) error {
 			report["playwright_mcp_command"] = envOr("PLAYWRIGHT_MCP_COMMAND", "node")
 			report["playwright_mcp_args"] = envOr("PLAYWRIGHT_MCP_ARGS", "./mcp/uber-server/dist/index.js")
 			report["playwright_mcp_executable_path"] = envOr("PLAYWRIGHT_MCP_EXECUTABLE_PATH", "")
+			report["playwright_mcp_loaded_by"] = "internal/adapters (MCP go-sdk subprocess; ADK agent uses Go function tools, not ADK mcptoolset)"
+			if err := adapters.ProbePlaywrightMCPFromEnv(ctx); err != nil {
+				report["playwright_mcp_connect_ok"] = false
+				report["playwright_mcp_connect_error"] = err.Error()
+			} else {
+				report["playwright_mcp_connect_ok"] = true
+			}
 		} else if strings.TrimSpace(os.Getenv("BROWSER_USE_API_KEY")) == "" {
 			report["browser_use_api_key_ok"] = false
 			report["browser_use_api_key_error"] = "BROWSER_USE_API_KEY is required"
@@ -256,12 +263,22 @@ func runDoctor(ctx context.Context) error {
 		}
 	}
 	if marketplace == "uber-browser" {
+		runtime, _ := report["uber_browser_runtime"].(string)
 		runtimeOK, _ := report["uber_browser_runtime_ok"].(bool)
 		sessionOK, _ := report["uber_browser_session_ok"].(bool)
 		keyOK, _ := report["uber_browser_session_key_ok"].(bool)
 		apiKeyOK := true
-		if runtime, _ := report["uber_browser_runtime"].(string); runtime == "browser-use-cloud" || runtime == "browser-use" {
+		if runtime == "browser-use-cloud" || runtime == "browser-use" {
 			apiKeyOK, _ = report["browser_use_api_key_ok"].(bool)
+		}
+		mcpOK, _ := report["playwright_mcp_connect_ok"].(bool)
+		if runtime == "playwright-mcp" || runtime == "playwright" {
+			if !mcpOK {
+				if msg, _ := report["playwright_mcp_connect_error"].(string); msg != "" {
+					return fmt.Errorf("doctor: playwright MCP probe failed: %s", msg)
+				}
+				return fmt.Errorf("doctor: playwright MCP probe failed (build mcp/uber-server and check PLAYWRIGHT_MCP_ARGS)")
+			}
 		}
 		if !runtimeOK || !sessionOK || !keyOK || !apiKeyOK {
 			return fmt.Errorf("doctor: uber-browser prerequisites missing (session/runtime), run `./bin/agentic-uber browser-auth` and set required runtime env vars")

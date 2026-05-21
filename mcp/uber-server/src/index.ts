@@ -5,13 +5,17 @@ import {
   CallToolRequestSchema,
   ListToolsRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
-import { Page } from "patchright";
+import { BrowserContext, Page } from "patchright";
 import {
   withPage,
+  withLoginPage,
   saveSessionCookies,
   navigationTimeoutMs,
   bookingTimeoutMs,
   closeBrowser,
+  forceCloseBrowser,
+  beginLoginFlow,
+  endLoginFlow,
 } from "./browser.js";
 import {
   cancelActiveRide,
@@ -311,6 +315,47 @@ function authPollIntervalMs(): number {
   return Math.min(n, 5000);
 }
 
+function postLoginGraceMs(): number {
+  const raw = process.env.UBER_BROWSER_POST_LOGIN_GRACE_MS?.trim();
+  if (raw) {
+    const n = Number.parseInt(raw, 10);
+    if (Number.isFinite(n) && n >= 0) {
+      return Math.min(n, 30_000);
+    }
+  }
+  return 5000;
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isPageUsable(page: Page): boolean {
+  try {
+    return !page.isClosed();
+  } catch {
+    return false;
+  }
+}
+
+function livePages(ctx: BrowserContext): Page[] {
+  return ctx.pages().filter(isPageUsable);
+}
+
+async function safePageQuery(
+  page: Page,
+  selector: string
+): Promise<Awaited<ReturnType<Page["$"]>>> {
+  if (!isPageUsable(page)) {
+    return null;
+  }
+  try {
+    return await page.$(selector);
+  } catch {
+    return null;
+  }
+}
+
 async function handleStatus() {
   const loggedIn = isLoggedIn();
   const auth = loadAuth();
@@ -381,46 +426,90 @@ async function waitForInteractiveLogin(
 
   while (Date.now() < deadline) {
     if (isLoggedIn()) {
-      return okJSON({
-        authenticated: true,
-        message: "Sign-in detected from saved session files.",
-      });
-    }
-
-    for (const p of ctx.pages()) {
-      if (await appearsLoggedIn(p)) {
-        return await finishLoginSuccess(p);
+      const verified = await verifyRideSessionOnAnyPage(ctx);
+      if (verified) {
+        return await finishLoginSuccess(verified, true);
       }
     }
 
-    await page.waitForTimeout(pollMs);
+    for (const p of livePages(ctx)) {
+      if (await appearsLoggedIn(p)) {
+        const verified = await verifyRideSession(p);
+        if (verified) {
+          return await finishLoginSuccess(verified);
+        }
+      }
+    }
+
+    await sleepMs(pollMs);
+  }
+  return null;
+}
+
+async function verifyRideSessionOnAnyPage(ctx: BrowserContext): Promise<Page | null> {
+  for (const p of livePages(ctx)) {
+    const verified = await verifyRideSession(p);
+    if (verified) {
+      return verified;
+    }
+  }
+  return null;
+}
+
+/** Confirms cookies work for m.uber.com ride flows (not only auth.uber.com). */
+async function verifyRideSession(page: Page): Promise<Page | null> {
+  if (!isPageUsable(page)) {
+    return null;
+  }
+  try {
+    await page.goto("https://m.uber.com/go/home", {
+      waitUntil: "domcontentloaded",
+      timeout: navigationTimeoutMs(),
+    });
+    await sleepMs(2000);
+    const url = page.url().toLowerCase();
+    if (url.includes("auth.uber.com")) {
+      return null;
+    }
+    if (url.includes("/login") || url.includes("login-redirect")) {
+      return null;
+    }
+    if (await appearsLoggedIn(page)) {
+      return page;
+    }
+  } catch {
+    return null;
   }
   return null;
 }
 
 async function handleLogin(headless: boolean, waitSeconds: number) {
-  // Always relaunch when switching to headful login (avoids reusing a headless instance).
-  if (!headless) {
-    await closeBrowser();
+  if (waitSeconds < 30) {
+    waitSeconds = 30;
   }
+
+  beginLoginFlow();
   try {
-    const result = await withPage(async (page: Page) => {
-      if (waitSeconds < 30) {
-        waitSeconds = 30;
-      }
+    // Relaunch headful CloakBrowser (never reuse a headless instance for sign-in).
+    if (!headless) {
+      await forceCloseBrowser();
+    }
+
+    const result = await withLoginPage(async (page: Page) => {
       const navTimeout = navigationTimeoutMs();
 
-      // Fast-path: if session cookies already authenticate, keep persisted auth.
       await page.goto("https://riders.uber.com/", {
         waitUntil: "domcontentloaded",
         timeout: navTimeout,
       });
-      await page.waitForTimeout(1000);
+      await sleepMs(1500);
       if (await appearsLoggedIn(page)) {
-        return await finishLoginSuccess(page, true);
+        const verified = await verifyRideSession(page);
+        if (verified) {
+          return await finishLoginSuccess(verified, true);
+        }
       }
 
-      // Open Uber login and poll until sign-in completes.
       await page.goto("https://auth.uber.com/v2/", {
         waitUntil: "domcontentloaded",
         timeout: navTimeout,
@@ -436,11 +525,15 @@ async function handleLogin(headless: boolean, waitSeconds: number) {
       );
     }, headless);
 
+    if (!headless && !("isError" in result && result.isError)) {
+      await sleepMs(postLoginGraceMs());
+    }
     return result;
   } finally {
+    endLoginFlow();
     if (!headless) {
       try {
-        await closeBrowser();
+        await forceCloseBrowser();
       } catch {
         // ignore shutdown races after successful login
       }
@@ -468,7 +561,10 @@ async function hasUberSessionCookies(page: Page): Promise<boolean> {
 }
 
 async function pageShowsSignIn(page: Page): Promise<boolean> {
-  const signIn = await page.$('a:has-text("Sign in"), button:has-text("Sign in")');
+  const signIn = await safePageQuery(
+    page,
+    'a:has-text("Sign in"), button:has-text("Sign in")'
+  );
   if (!signIn) {
     return false;
   }
@@ -476,27 +572,32 @@ async function pageShowsSignIn(page: Page): Promise<boolean> {
 }
 
 async function appearsLoggedIn(page: Page): Promise<boolean> {
-  const url = page.url().toLowerCase();
+  if (!isPageUsable(page)) {
+    return false;
+  }
+
+  let url = "";
+  try {
+    url = page.url().toLowerCase();
+  } catch {
+    return false;
+  }
+
+  if (url.includes("auth.uber.com")) {
+    return false;
+  }
 
   if (url.includes("riders.uber.com") && !url.includes("login") && !url.includes("/auth")) {
     return true;
   }
-  if (url.includes("m.uber.com") && !url.includes("login")) {
+  if (
+    url.includes("m.uber.com") &&
+    !url.includes("login") &&
+    !url.includes("login-redirect")
+  ) {
     return true;
   }
   if (url.includes("uber.com/go/") && !url.includes("login")) {
-    return true;
-  }
-
-  if (await hasUberSessionCookies(page)) {
-    if (url.includes("auth.uber.com")) {
-      const emailField = await page.$(
-        'input[type="email"], input[type="tel"], input[name="email"], input[id*="phone"]'
-      );
-      if (emailField && (await emailField.isVisible().catch(() => false))) {
-        return false;
-      }
-    }
     return true;
   }
 
@@ -504,14 +605,16 @@ async function appearsLoggedIn(page: Page): Promise<boolean> {
     return false;
   }
 
-  const accountMarker = await page.$(
+  const accountMarker = await safePageQuery(
+    page,
     '[data-testid="user-name"], [class*="UserName"], [class*="account"], [aria-label*="Account"]'
   );
   return accountMarker !== null;
 }
 
 async function extractDisplayName(page: Page): Promise<string | undefined> {
-  const nameEl = await page.$(
+  const nameEl = await safePageQuery(
+    page,
     '[data-testid="user-name"], [class*="UserName"], [class*="firstName"]'
   );
   const text = (await nameEl?.textContent())?.trim();

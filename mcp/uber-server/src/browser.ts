@@ -45,6 +45,20 @@ let browserInstance: Browser | null = null;
 let contextInstance: BrowserContext | null = null;
 let cachedHeadless: boolean | null = null;
 let workflowPage: Page | null = null;
+let loginFlowActive = false;
+
+/** Prevents concurrent tools from closing the browser during interactive sign-in. */
+export function beginLoginFlow(): void {
+  loginFlowActive = true;
+}
+
+export function endLoginFlow(): void {
+  loginFlowActive = false;
+}
+
+export function isLoginFlowActive(): boolean {
+  return loginFlowActive;
+}
 
 function persistWorkflowPageEnabled(): boolean {
   const raw = process.env.UBER_MCP_PERSIST_PAGE?.trim().toLowerCase();
@@ -195,6 +209,12 @@ export async function getBrowserContext(headless = true): Promise<BrowserContext
     return contextInstance;
   }
 
+  if (loginFlowActive && contextInstance) {
+    throw new Error(
+      "uber-mcp: interactive login is in progress; wait for sign-in to finish before other browser tools"
+    );
+  }
+
   await closeBrowser();
   cachedHeadless = headless;
 
@@ -252,17 +272,29 @@ export async function saveSessionCookies(): Promise<void> {
 }
 
 export async function closeBrowser(): Promise<void> {
+  if (loginFlowActive) {
+    return;
+  }
+  await shutdownBrowser();
+}
+
+/** Tear down browser even during login (used before relaunching headful sign-in). */
+export async function forceCloseBrowser(): Promise<void> {
+  await shutdownBrowser();
+}
+
+async function shutdownBrowser(): Promise<void> {
   if (workflowPage && !workflowPage.isClosed()) {
     await workflowPage.close().catch(() => undefined);
   }
   workflowPage = null;
   if (contextInstance) {
     await saveSessionCookies();
-    await contextInstance.close();
+    await contextInstance.close().catch(() => undefined);
     contextInstance = null;
   }
   if (browserInstance) {
-    await browserInstance.close();
+    await browserInstance.close().catch(() => undefined);
     browserInstance = null;
   }
   cachedHeadless = null;
@@ -272,6 +304,22 @@ export async function withPage<T>(
   fn: (page: Page) => Promise<T>,
   headless = true
 ): Promise<T> {
+  return withPageInternal(fn, headless, true);
+}
+
+/** Interactive login: keep the tab open until handleLogin finishes (no premature page.close). */
+export async function withLoginPage<T>(
+  fn: (page: Page) => Promise<T>,
+  headless = false
+): Promise<T> {
+  return withPageInternal(fn, headless, false);
+}
+
+async function withPageInternal<T>(
+  fn: (page: Page) => Promise<T>,
+  headless: boolean,
+  closePageWhenDone: boolean
+): Promise<T> {
   const ctx = await getBrowserContext(headless);
   const reuse =
     persistWorkflowPageEnabled() &&
@@ -280,7 +328,7 @@ export async function withPage<T>(
     cachedHeadless === headless;
 
   let page: Page;
-  let closeWhenDone = true;
+  let closeWhenDone = closePageWhenDone;
   if (reuse && workflowPage) {
     page = workflowPage;
     closeWhenDone = false;
@@ -301,7 +349,7 @@ export async function withPage<T>(
       if (workflowPage === page) {
         workflowPage = null;
       }
-      await page.close();
+      await page.close().catch(() => undefined);
     }
   }
 }
