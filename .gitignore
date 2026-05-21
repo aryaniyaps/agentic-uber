@@ -22,9 +22,8 @@ mcp/uber-server/inspect-*.png
 mcp/uber-server/probe-*.png
 mcp/uber-server/probe-output/
 
-# Action logs and agent transcripts (local only)
+# Action logs
 logs/runs/
-docs/transcripts/
 
 # Local TS MCP dependencies
 mcp/uber-server/node_modules/
