@@ -177,12 +177,28 @@ func (r *uberPlaywrightRuntime) bootstrapIfAuthenticated(ctx context.Context, me
 	return false, browserRuntimeResult{}, nil
 }
 
+func (r *uberPlaywrightRuntime) ValidatePickup(ctx context.Context, address string) error {
+	if address == "" {
+		return errors.New("uber-browser: pickup address is required")
+	}
+	_, err := r.client.callToolMapWithTimeout(ctx, "set_pickup", map[string]any{"address": address}, r.client.timeout)
+	return err
+}
+
+func (r *uberPlaywrightRuntime) ValidateDestination(ctx context.Context, address string) error {
+	if address == "" {
+		return errors.New("uber-browser: destination address is required")
+	}
+	_, err := r.client.callToolMapWithTimeout(ctx, "set_destination", map[string]any{"address": address}, r.client.timeout)
+	return err
+}
+
 func (r *uberPlaywrightRuntime) ListOptions(ctx context.Context, pickupQuery, dropoffQuery string, session auth.BrowserSessionArtifacts) (browserRuntimeResult, error) {
 	metadata := metadataFromArtifacts(&session)
-	if _, err := r.client.callToolMap(ctx, "set_pickup", map[string]any{"address": pickupQuery}); err != nil {
+	if err := r.ValidatePickup(ctx, pickupQuery); err != nil {
 		return browserRuntimeResult{}, err
 	}
-	if _, err := r.client.callToolMap(ctx, "set_destination", map[string]any{"address": dropoffQuery}); err != nil {
+	if err := r.ValidateDestination(ctx, dropoffQuery); err != nil {
 		return browserRuntimeResult{}, err
 	}
 	var out map[string]any

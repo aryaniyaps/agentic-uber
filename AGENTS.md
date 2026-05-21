@@ -11,8 +11,8 @@ See [README.md](README.md) for full setup and usage.
 | Build | `make build` |
 | Test | `go test ./...` |
 | Lint / format | `gofmt -l ./cmd ./internal ./scripts` / `go vet ./...` |
-| Run (console) | `MARKETPLACE=deeplink ./bin/agentic-uber console` |
-| Run (web UI) | `MARKETPLACE=deeplink ./bin/agentic-uber web -port 8080 webui api` |
+| Run (console) | `./bin/agentic-uber console` (`.env`: `MARKETPLACE=uber-browser`) |
+| Run (web UI) | `scripts\windows-run-web.ps1` or `./bin/agentic-uber web -port 8080 webui api` |
 | Doctor | `./bin/agentic-uber doctor` |
 
 ### Browser automation
@@ -24,7 +24,7 @@ See [README.md](README.md) for full setup and usage.
 
 - **Env var leakage in tests:** Injected secrets (e.g. `LLM_MODEL`, `LLM_BASE_URL`, `MARKETPLACE`) leak into unit tests that use `t.Setenv` but don't clear every relevant variable. Run tests with a clean env to avoid false failures: `env -i HOME="$HOME" PATH="$PATH" GOPATH="$GOPATH" GOROOT="$(go env GOROOT)" GOTOOLCHAIN="$(go env GOTOOLCHAIN)" go test ./...`
 - **ADK web UI port:** The Go ADK `web` launcher defaults to port `8080` (unlike the Python CLI which defaults to `8000`). The pre-compiled web UI JS bundle also assumes `8080`. Use the default or pass `-port 8080` explicitly. The `web` subcommand requires sublaunchers: e.g. `web webui api`.
-- **MARKETPLACE=deeplink fallback:** When Uber OAuth tokens or browser sessions are unavailable, use `MARKETPLACE=deeplink` to run the agent with the deeplink adapter (generates Uber deep links instead of calling the Uber REST API). No OAuth token or browser session required.
+- **MARKETPLACE=deeplink fallback:** Deep links only — no real `get_ride_options` / `request_ride` pricing. Requires `GOOGLE_MAPS_API_KEY`. Default clone flow uses `MARKETPLACE=uber-browser` in `.env.example` (Playwright MCP + `UBER_BROWSER_SESSION_KEY`).
 - **Playwright login timeout:** The MCP `login` tool can wait up to `UBER_BROWSER_LOGIN_WAIT_SECONDS` (default 180s). Set `UBER_BROWSER_LOGIN_TIMEOUT_MS` ≥ that value plus browser startup slack (default 240000). `UBER_BROWSER_TIMEOUT_MS` applies to other MCP tools (default 90000). On WSL, use Patchright CloakBrowser and keep `headless=false` for interactive sign-in (WSLg required on Windows).
 - **WSLg headful rendering:** Headful login must not reuse a headless browser instance. On WSLg, headful CloakBrowser uses Wayland/X11 compositor paths (not `--disable-gpu`, which causes blank windows). If rendering is still broken, try `PLAYWRIGHT_MCP_WSL_GPU=wayland` or `x11`, or `off` plus `[wsl2] gpuSupport=false` in `%UserProfile%\.wslconfig` then `wsl --shutdown`.
 - **Go 1.25.0 required:** The `go.mod` specifies `go 1.25.0`. The VM has this version pre-installed.

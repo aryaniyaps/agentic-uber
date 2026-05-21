@@ -25,10 +25,22 @@ type UberBrowserAdapter struct {
 
 type browserRuntimeClient interface {
 	Bootstrap(context.Context, *auth.BrowserSessionArtifacts) (browserRuntimeResult, error)
+	ValidatePickup(context.Context, string) error
+	ValidateDestination(context.Context, string) error
 	ListOptions(context.Context, string, string, auth.BrowserSessionArtifacts) (browserRuntimeResult, error)
 	CreateBooking(context.Context, string, auth.BrowserSessionArtifacts, bool) (browserRuntimeResult, error)
 	GetBooking(context.Context, string, auth.BrowserSessionArtifacts) (browserRuntimeResult, error)
 	CancelBooking(context.Context, string, string, auth.BrowserSessionArtifacts) (browserRuntimeResult, error)
+}
+
+// ValidatePickup checks the address on m.uber.com (Playwright MCP).
+func (a *UberBrowserAdapter) ValidatePickup(ctx context.Context, address string) error {
+	return a.runtime.ValidatePickup(ctx, strings.TrimSpace(address))
+}
+
+// ValidateDestination checks the address on m.uber.com (Playwright MCP).
+func (a *UberBrowserAdapter) ValidateDestination(ctx context.Context, address string) error {
+	return a.runtime.ValidateDestination(ctx, strings.TrimSpace(address))
 }
 
 // NewUberBrowserAdapter builds the browser-backed Uber adapter.

@@ -57,7 +57,7 @@ The **adapter interface** is still the swap point: a future `lyft` adapter could
 
 - **Go 1.25+**
 - **Node.js 18+** (for Playwright MCP when using `uber-browser`)
-- API keys in `.env`: LLM provider, `GOOGLE_MAPS_API_KEY` (or `GOOGLE_API_KEY`), and for browser mode `UBER_BROWSER_SESSION_KEY`
+- API keys in `.env`: LLM provider key, and for `MARKETPLACE=uber-browser` also `UBER_BROWSER_SESSION_KEY` (`openssl rand -base64 32`). `GOOGLE_MAPS_API_KEY` is only required for `uber` or `deeplink` marketplaces.
 
 ### 1. Clone and configure
 
@@ -72,9 +72,9 @@ Edit `.env`:
 ```env
 LLM_PROVIDER=opencode          # or openai | gemini
 OPENCODE_GO_API_KEY=...        # matching provider key
-GOOGLE_MAPS_API_KEY=...
 MARKETPLACE=uber-browser
 UBER_BROWSER_SESSION_KEY=...   # openssl rand -base64 32
+# After npm/patchright setup, windows-setup.ps1 sets PLAYWRIGHT_MCP_EXECUTABLE_PATH
 ```
 
 ### 2. Build (all platforms)
@@ -121,15 +121,14 @@ go run ./cmd/agentic-uber web -port 8080 webui api
 
 First-time browser path: run `status`, then `login` if needed, then `set_pickup` → `set_destination` → `get_ride_options`.
 
-### Reviewer fallback (no Uber login)
+### Reviewer fallback (no Uber login, no live fares)
 
-If you only want to exercise the agent + tools without Uber session:
+`MARKETPLACE=deeplink` only generates Uber deep links — it does **not** run `get_ride_options` / `request_ride` with real pricing. For the full flow use `uber-browser` (default in `.env.example`).
 
 ```bash
+# Requires GOOGLE_MAPS_API_KEY in .env for address geocoding
 MARKETPLACE=deeplink go run ./cmd/agentic-uber console
 ```
-
-This returns Uber deep links instead of live API/browser booking.
 
 ---
 

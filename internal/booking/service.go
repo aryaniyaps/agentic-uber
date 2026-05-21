@@ -25,8 +25,10 @@ type Service struct {
 
 	mu sync.RWMutex
 
-	routePickupQuery  string
-	routeDropoffQuery string
+	routePickupQuery      string
+	routeDropoffQuery     string
+	routePickupValidated  bool
+	routeDropoffValidated bool
 	lastOptions       []domain.RideOption
 	lastByID          map[string]domain.RideOption
 	bookingBy         map[string]domain.Booking
@@ -65,6 +67,32 @@ func (s *Service) PlatformID() string { return s.adapter.PlatformID() }
 // ResolveLocation maps free-form input to a location.
 func (s *Service) ResolveLocation(ctx context.Context, query string) (domain.Location, error) {
 	return s.adapter.ResolveLocation(ctx, query)
+}
+
+// ValidatePickup checks that a pickup address exists for the active marketplace.
+func (s *Service) ValidatePickup(ctx context.Context, address string) error {
+	address = strings.TrimSpace(address)
+	if address == "" {
+		return fmt.Errorf("booking: pickup address is required")
+	}
+	if v, ok := s.adapter.(adapters.RouteLocationCapable); ok {
+		return v.ValidatePickup(ctx, address)
+	}
+	_, err := s.ResolveLocation(ctx, address)
+	return err
+}
+
+// ValidateDestination checks that a destination address exists for the active marketplace.
+func (s *Service) ValidateDestination(ctx context.Context, address string) error {
+	address = strings.TrimSpace(address)
+	if address == "" {
+		return fmt.Errorf("booking: destination address is required")
+	}
+	if v, ok := s.adapter.(adapters.RouteLocationCapable); ok {
+		return v.ValidateDestination(ctx, address)
+	}
+	_, err := s.ResolveLocation(ctx, address)
+	return err
 }
 
 // DiscoverOptions fetches ride options and caches them by id.
@@ -283,14 +311,51 @@ func (s *Service) GetActionLog(ctx context.Context) ([]domain.ActionEntry, error
 func (s *Service) SetRoutePickup(query string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.routePickupQuery = query
+	s.routePickupQuery = strings.TrimSpace(query)
+	if s.routePickupQuery == "" {
+		s.routePickupValidated = false
+	}
 }
 
 // SetRouteDropoff stores default destination query used by route-based tools.
 func (s *Service) SetRouteDropoff(query string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.routeDropoffQuery = query
+	s.routeDropoffQuery = strings.TrimSpace(query)
+	if s.routeDropoffQuery == "" {
+		s.routeDropoffValidated = false
+	}
+}
+
+// SetValidatedRoutePickup stores a geocoded pickup and marks it validated.
+func (s *Service) SetValidatedRoutePickup(query string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.routePickupQuery = strings.TrimSpace(query)
+	s.routePickupValidated = s.routePickupQuery != ""
+}
+
+// SetValidatedRouteDropoff stores a geocoded destination and marks it validated.
+func (s *Service) SetValidatedRouteDropoff(query string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.routeDropoffQuery = strings.TrimSpace(query)
+	s.routeDropoffValidated = s.routeDropoffQuery != ""
+}
+
+// ClearRouteValidation clears validated flags (queries may remain).
+func (s *Service) ClearRouteValidation() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.routePickupValidated = false
+	s.routeDropoffValidated = false
+}
+
+// RouteValidated reports whether pickup and destination were validated via set_pickup / set_destination (or set_route).
+func (s *Service) RouteValidated() (pickupOK, dropoffOK bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.routePickupValidated, s.routeDropoffValidated
 }
 
 // RouteQueries returns current pickup and destination defaults.

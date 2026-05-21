@@ -66,12 +66,37 @@ type logoutResult struct {
 	Marketplace string `json:"marketplace,omitempty"`
 }
 
-type setRouteArgs struct {
-	Address  string `json:"address,omitempty" jsonschema:"Pickup or destination address."`
-	Location string `json:"location,omitempty" jsonschema:"Alias for address (same field)."`
+type setPickupArgs struct {
+	Pickup   string `json:"pickup" jsonschema:"Pickup address from the user (required). Example: Kotturpuram, Chennai, Tamil Nadu, India."`
+	Address  string `json:"address,omitempty" jsonschema:"Alias for pickup."`
+	Location string `json:"location,omitempty" jsonschema:"Alias for pickup."`
 }
 
-func routeAddressFromArgs(args setRouteArgs) string {
+type setDestinationArgs struct {
+	Destination string `json:"destination" jsonschema:"Destination address from the user (required). Example: Phoenix Marketcity, Velachery, Chennai, India."`
+	Address     string `json:"address,omitempty" jsonschema:"Alias for destination."`
+	Location    string `json:"location,omitempty" jsonschema:"Alias for destination."`
+}
+
+type setRouteBothArgs struct {
+	Pickup      string `json:"pickup" jsonschema:"Pickup address from the user (required)."`
+	Destination string `json:"destination" jsonschema:"Destination address from the user (required)."`
+}
+
+func pickupFromArgs(args setPickupArgs) string {
+	if s := strings.TrimSpace(args.Pickup); s != "" {
+		return s
+	}
+	if s := strings.TrimSpace(args.Address); s != "" {
+		return s
+	}
+	return strings.TrimSpace(args.Location)
+}
+
+func destinationFromArgs(args setDestinationArgs) string {
+	if s := strings.TrimSpace(args.Destination); s != "" {
+		return s
+	}
 	if s := strings.TrimSpace(args.Address); s != "" {
 		return s
 	}
@@ -282,6 +307,7 @@ func NewTools(svc *booking.Service) ([]adktool.Tool, error) {
 		}
 		svc.SetRoutePickup("")
 		svc.SetRouteDropoff("")
+		svc.ClearRouteValidation()
 		logToolExecuted(svc, ctx, "logout", nil)
 		return logoutResult{
 			Status:      "logged_out",
@@ -293,18 +319,51 @@ func NewTools(svc *booking.Service) ([]adktool.Tool, error) {
 		return nil, err
 	}
 
+	setRouteTool, err := functiontool.New(functiontool.Config{
+		Name:        "set_route",
+		Description: "Validate pickup and destination on m.uber.com (or geocode for other marketplaces). Use when the user gave both places. REQUIRED: pickup and destination strings. On failure, tell the user which place was not found.",
+	}, func(ctx adktool.Context, args setRouteBothArgs) (setRouteResult, error) {
+		logToolRequested(svc, ctx, "set_route", args)
+		pickup := strings.TrimSpace(args.Pickup)
+		destination := strings.TrimSpace(args.Destination)
+		if pickup == "" || destination == "" {
+			err := fmt.Errorf("set_route requires pickup and destination (example: {\"pickup\":\"Kotturpuram, Chennai\",\"destination\":\"Phoenix Marketcity, Velachery\"})")
+			logToolFailed(svc, ctx, "set_route", err, nil)
+			return setRouteResult{}, err
+		}
+		if err := validateAndSetPickup(context.Background(), svc, pickup); err != nil {
+			logToolFailed(svc, ctx, "set_route", err, nil)
+			return setRouteResult{}, err
+		}
+		if err := validateAndSetDestination(context.Background(), svc, destination); err != nil {
+			svc.SetRoutePickup("")
+			svc.ClearRouteValidation()
+			logToolFailed(svc, ctx, "set_route", err, nil)
+			return setRouteResult{}, err
+		}
+		pickup, destination = svc.RouteQueries()
+		logToolExecuted(svc, ctx, "set_route", map[string]any{"pickup": pickup, "destination": destination})
+		return setRouteResult{Status: "ok", Pickup: pickup, Destination: destination}, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
 	setPickupTool, err := functiontool.New(functiontool.Config{
 		Name:        "set_pickup",
-		Description: "Set the pickup location for the current route.",
-	}, func(ctx adktool.Context, args setRouteArgs) (setRouteResult, error) {
+		Description: "Validate pickup on m.uber.com autocomplete (requires login). REQUIRED: pickup (full address). Call before get_ride_options. If the place does not exist, returns an error — tell the user and do not call get_ride_options.",
+	}, func(ctx adktool.Context, args setPickupArgs) (setRouteResult, error) {
 		logToolRequested(svc, ctx, "set_pickup", args)
-		addr := routeAddressFromArgs(args)
+		addr := pickupFromArgs(args)
 		if addr == "" {
-			err := fmt.Errorf("set_pickup requires address")
+			err := fmt.Errorf("set_pickup requires pickup (example: {\"pickup\":\"Kotturpuram, Chennai, Tamil Nadu, India\"})")
 			logToolFailed(svc, ctx, "set_pickup", err, nil)
 			return setRouteResult{}, err
 		}
-		svc.SetRoutePickup(addr)
+		if err := validateAndSetPickup(context.Background(), svc, addr); err != nil {
+			logToolFailed(svc, ctx, "set_pickup", err, nil)
+			return setRouteResult{}, err
+		}
 		pickup, destination := svc.RouteQueries()
 		logToolExecuted(svc, ctx, "set_pickup", map[string]any{"pickup": pickup, "destination": destination})
 		return setRouteResult{Status: "ok", Pickup: pickup, Destination: destination}, nil
@@ -315,16 +374,19 @@ func NewTools(svc *booking.Service) ([]adktool.Tool, error) {
 
 	setDestinationTool, err := functiontool.New(functiontool.Config{
 		Name:        "set_destination",
-		Description: "Set the destination location for the current route.",
-	}, func(ctx adktool.Context, args setRouteArgs) (setRouteResult, error) {
+		Description: "Validate destination on m.uber.com autocomplete (requires login). REQUIRED: destination (full address). Call after set_pickup and before get_ride_options. On error, tell the user the place was not found.",
+	}, func(ctx adktool.Context, args setDestinationArgs) (setRouteResult, error) {
 		logToolRequested(svc, ctx, "set_destination", args)
-		addr := routeAddressFromArgs(args)
+		addr := destinationFromArgs(args)
 		if addr == "" {
-			err := fmt.Errorf("set_destination requires address")
+			err := fmt.Errorf("set_destination requires destination (example: {\"destination\":\"Phoenix Marketcity, Velachery, Chennai\"})")
 			logToolFailed(svc, ctx, "set_destination", err, nil)
 			return setRouteResult{}, err
 		}
-		svc.SetRouteDropoff(addr)
+		if err := validateAndSetDestination(context.Background(), svc, addr); err != nil {
+			logToolFailed(svc, ctx, "set_destination", err, nil)
+			return setRouteResult{}, err
+		}
 		pickup, destination := svc.RouteQueries()
 		logToolExecuted(svc, ctx, "set_destination", map[string]any{"pickup": pickup, "destination": destination})
 		return setRouteResult{Status: "ok", Pickup: pickup, Destination: destination}, nil
@@ -335,7 +397,7 @@ func NewTools(svc *booking.Service) ([]adktool.Tool, error) {
 
 	getFareEstimateTool, err := functiontool.New(functiontool.Config{
 		Name:        "get_fare_estimate",
-		Description: "Get real fare estimates from authenticated m.uber.com via Playwright (requires login). Never returns mock or placeholder pricing.",
+		Description: "Get real fare estimates from m.uber.com (requires login). Same prerequisites as get_ride_options: set_pickup and set_destination first; do not pass addresses here.",
 	}, func(ctx adktool.Context, args routeOptionsArgs) (rideOptionsResult, error) {
 		logToolRequested(svc, ctx, "get_fare_estimate", args)
 		if err := platform.AssertRealUberWebMarketplace(); err != nil {
@@ -356,7 +418,7 @@ func NewTools(svc *booking.Service) ([]adktool.Tool, error) {
 
 	getRideOptionsTool, err := functiontool.New(functiontool.Config{
 		Name:        "get_ride_options",
-		Description: "Get real ride types with pricing and ETAs from authenticated m.uber.com via Playwright (requires login). Never mocked.",
+		Description: "Get real ride types with pricing and ETAs from m.uber.com. Requires set_pickup and set_destination (or set_route) to succeed first — do not pass pickup/destination here.",
 	}, func(ctx adktool.Context, args routeOptionsArgs) (rideOptionsResult, error) {
 		logToolRequested(svc, ctx, "get_ride_options", args)
 		if err := platform.AssertRealUberWebMarketplace(); err != nil {
@@ -602,6 +664,7 @@ func NewTools(svc *booking.Service) ([]adktool.Tool, error) {
 		loginTool,
 		importCookiesTool,
 		logoutTool,
+		setRouteTool,
 		setPickupTool,
 		setDestinationTool,
 		getFareEstimateTool,
@@ -623,21 +686,10 @@ func matchSessionInDetails(e domain.ActionEntry, sessionID string) bool {
 }
 
 func discoverOptionsWithRoute(ctx adktool.Context, svc *booking.Service, pickupOverride, destinationOverride string) (rideOptionsResult, error) {
+	if err := requireValidatedRoute(svc, pickupOverride, destinationOverride); err != nil {
+		return rideOptionsResult{}, err
+	}
 	pickupQuery, destinationQuery := svc.RouteQueries()
-	if strings.TrimSpace(pickupOverride) != "" {
-		pickupQuery = strings.TrimSpace(pickupOverride)
-		svc.SetRoutePickup(pickupQuery)
-	}
-	if strings.TrimSpace(destinationOverride) != "" {
-		destinationQuery = strings.TrimSpace(destinationOverride)
-		svc.SetRouteDropoff(destinationQuery)
-	}
-	if strings.TrimSpace(pickupQuery) == "" {
-		return rideOptionsResult{}, fmt.Errorf("no pickup location set; call set_pickup first or provide pickup")
-	}
-	if strings.TrimSpace(destinationQuery) == "" {
-		return rideOptionsResult{}, fmt.Errorf("no destination set; call set_destination first or provide destination")
-	}
 	if strings.EqualFold(svc.PlatformID(), "uber-browser") {
 		auth, err := svc.AuthStatus(context.Background())
 		if err != nil {
@@ -687,16 +739,14 @@ func selectOptionForRequest(svc *booking.Service, optionID, rideType string) (do
 			return opt, nil
 		}
 		// Stale cache: refresh once then retry by id.
-		pickup, destination := svc.RouteQueries()
-		if _, derr := discoverOptionsWithRoute(nil, svc, pickup, destination); derr != nil {
+		if _, derr := discoverOptionsWithRoute(nil, svc, "", ""); derr != nil {
 			return domain.RideOption{}, err
 		}
 		return svc.VerifyOption(optionID)
 	}
 	options := svc.LastOptions()
 	if len(options) == 0 {
-		pickup, destination := svc.RouteQueries()
-		if _, err := discoverOptionsWithRoute(nil, svc, pickup, destination); err != nil {
+		if _, err := discoverOptionsWithRoute(nil, svc, "", ""); err != nil {
 			return domain.RideOption{}, err
 		}
 		options = svc.LastOptions()

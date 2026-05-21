@@ -129,6 +129,44 @@ export async function selectAddressSuggestion(
   );
 }
 
+/** Type into one Uber location field and require a matching autocomplete suggestion. */
+export async function validateLocationOnUberWeb(
+  page: Page,
+  field: "pickup" | "destination",
+  address: string
+): Promise<void> {
+  const navTimeout = navigationTimeoutMs();
+  await page.goto("https://m.uber.com/go/home", {
+    waitUntil: "domcontentloaded",
+    timeout: navTimeout,
+  });
+  await page.waitForTimeout(2500);
+  await dismissBlockingModals(page);
+
+  if (field === "pickup") {
+    let pickupBox = page.getByPlaceholder(/pickup location/i);
+    if ((await pickupBox.count()) === 0) {
+      pickupBox = page.getByRole("combobox").first();
+    }
+    await pickupBox.waitFor({ state: "visible", timeout: navTimeout });
+    await pickupBox.click();
+    await pickupBox.fill(address);
+    await page.waitForTimeout(1500);
+    await selectAddressSuggestion(page, "pickup", address);
+    return;
+  }
+
+  let destBox = page.getByPlaceholder(/dropoff location/i);
+  if ((await destBox.count()) === 0) {
+    destBox = page.getByRole("combobox").nth(1);
+  }
+  await destBox.waitFor({ state: "visible", timeout: navTimeout });
+  await destBox.click();
+  await destBox.fill(address);
+  await page.waitForTimeout(1500);
+  await selectAddressSuggestion(page, "destination", address);
+}
+
 export async function fillRouteOnUberWeb(
   page: Page,
   pickup: string,
@@ -142,15 +180,7 @@ export async function fillRouteOnUberWeb(
   await page.waitForTimeout(2500);
   await dismissBlockingModals(page);
 
-  let pickupBox = page.getByPlaceholder(/pickup location/i);
-  if ((await pickupBox.count()) === 0) {
-    pickupBox = page.getByRole("combobox").first();
-  }
-  await pickupBox.waitFor({ state: "visible", timeout: navTimeout });
-  await pickupBox.click();
-  await pickupBox.fill(pickup);
-  await page.waitForTimeout(1500);
-  await selectAddressSuggestion(page, "pickup", pickup);
+  await validateLocationOnUberWeb(page, "pickup", pickup);
   await page.waitForTimeout(800);
 
   let destBox = page.getByPlaceholder(/dropoff location/i);

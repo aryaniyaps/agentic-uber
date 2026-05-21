@@ -46,3 +46,9 @@ type AuthImportCookiesCapable interface {
 type RideHistoryCapable interface {
 	GetRideHistory(context.Context, int) ([]domain.RideHistoryEntry, error)
 }
+
+// RouteLocationCapable validates pickup/destination on the marketplace (e.g. m.uber.com autocomplete).
+type RouteLocationCapable interface {
+	ValidatePickup(context.Context, string) error
+	ValidateDestination(context.Context, string) error
+}

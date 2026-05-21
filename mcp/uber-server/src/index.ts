@@ -16,6 +16,7 @@ import {
 import {
   cancelActiveRide,
   fillRouteOnUberWeb,
+  validateLocationOnUberWeb,
   navigateToActiveTrip,
   parseFareCents,
   acceptSurgeAndConfirmRide,
@@ -524,15 +525,43 @@ async function handleLogout() {
 }
 
 async function handleSetPickup(address: string) {
-  if (!address) return err("address is required");
-  saveRoute({ pickup: address });
-  return ok(`Pickup set to: ${address}`);
+  const addr = (address ?? "").trim();
+  if (!addr) return err("address is required");
+  if (!isLoggedIn()) {
+    return err(
+      "Not logged in. Use the `login` tool first — location validation requires an authenticated Uber session."
+    );
+  }
+  try {
+    await withPage(async (page) => {
+      await validateLocationOnUberWeb(page, "pickup", addr);
+    });
+    saveRoute({ pickup: addr });
+    return ok(`Pickup validated on m.uber.com: ${addr}`);
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    return err(msg);
+  }
 }
 
 async function handleSetDestination(address: string) {
-  if (!address) return err("address is required");
-  saveRoute({ destination: address });
-  return ok(`Destination set to: ${address}`);
+  const addr = (address ?? "").trim();
+  if (!addr) return err("address is required");
+  if (!isLoggedIn()) {
+    return err(
+      "Not logged in. Use the `login` tool first — location validation requires an authenticated Uber session."
+    );
+  }
+  try {
+    await withPage(async (page) => {
+      await validateLocationOnUberWeb(page, "destination", addr);
+    });
+    saveRoute({ destination: addr });
+    return ok(`Destination validated on m.uber.com: ${addr}`);
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    return err(msg);
+  }
 }
 
 async function clickFirstVisibleOrEnter(

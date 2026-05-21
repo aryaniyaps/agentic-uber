@@ -22,6 +22,10 @@ type fakeBrowserRuntime struct {
 func (f fakeBrowserRuntime) Bootstrap(context.Context, *auth.BrowserSessionArtifacts) (browserRuntimeResult, error) {
 	return f.bootstrapResult, f.err
 }
+func (f fakeBrowserRuntime) ValidatePickup(context.Context, string) error { return f.err }
+func (f fakeBrowserRuntime) ValidateDestination(context.Context, string) error {
+	return f.err
+}
 func (f fakeBrowserRuntime) ListOptions(context.Context, string, string, auth.BrowserSessionArtifacts) (browserRuntimeResult, error) {
 	return f.listResult, f.err
 }

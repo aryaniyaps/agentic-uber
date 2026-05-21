@@ -228,6 +228,14 @@ func (r *uberBrowserRuntime) Bootstrap(ctx context.Context, existing *auth.Brows
 	}, nil
 }
 
+func (r *uberBrowserRuntime) ValidatePickup(context.Context, string) error {
+	return fmt.Errorf("uber-browser: pickup validation on m.uber.com requires UBER_BROWSER_RUNTIME=playwright-mcp")
+}
+
+func (r *uberBrowserRuntime) ValidateDestination(context.Context, string) error {
+	return fmt.Errorf("uber-browser: destination validation on m.uber.com requires UBER_BROWSER_RUNTIME=playwright-mcp")
+}
+
 func (r *uberBrowserRuntime) ListOptions(ctx context.Context, pickupQuery, dropoffQuery string, session auth.BrowserSessionArtifacts) (browserRuntimeResult, error) {
 	metadata := metadataFromArtifacts(&session)
 	if stringFromMeta(metadata, "auth_stage") != "ready" {

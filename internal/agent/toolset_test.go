@@ -95,6 +95,26 @@ func TestSelectOptionForRequestByOptionID(t *testing.T) {
 	}
 }
 
+func TestPickupFromArgsPrefersPickupField(t *testing.T) {
+	got := pickupFromArgs(setPickupArgs{Pickup: "Kotturpuram", Address: "ignored"})
+	if got != "Kotturpuram" {
+		t.Fatalf("pickupFromArgs() = %q, want Kotturpuram", got)
+	}
+}
+
+func TestDestinationFromArgsPrefersDestinationField(t *testing.T) {
+	got := destinationFromArgs(setDestinationArgs{Destination: "Velachery", Address: "ignored"})
+	if got != "Velachery" {
+		t.Fatalf("destinationFromArgs() = %q, want Velachery", got)
+	}
+}
+
+func TestPickupFromArgsEmpty(t *testing.T) {
+	if got := pickupFromArgs(setPickupArgs{}); got != "" {
+		t.Fatalf("pickupFromArgs() = %q, want empty", got)
+	}
+}
+
 func TestResolveAndRequireCoordinatesHardFailsWhenMissingCoords(t *testing.T) {
 	svc, err := booking.NewService(toolsetTestAdapter{
 		resolve: func(_ context.Context, _ string) (domain.Location, error) {
